@@ -10,8 +10,8 @@ index 1234567..89abcdef 100644
  });
 +
 +describe("url href protocol+absolute", () => {
-+  test("renders protocol without double-slash when not absolute", () => {
-+    const url = new $URL("mailto:user@example.com");
-+    expect(url.href).toBe("mailto:user@example.com");
++  test("renders fullpath when protocol is absent on protocol-relative input", () => {
++    const url = new $URL("//example.com/foo");
++    expect(url.href).toBe("/foo");
 +  });
 +});

@@ -65,16 +65,6 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
   const githubRepo = process.env.TARGET_GITHUB_REPO ?? "";
   const sonar = options.deps?.sonar ?? (sonarToken ? createSonarClient(sonarToken) : undefined);
 
-  const reconcileTool = tool({
-    name: "reconcile_startup",
-    description: "Kill orphaned child PGIDs and clean target repo before resuming.",
-    inputSchema: { type: "object", properties: {} },
-    execute: async () => {
-      const res = await reconcileOnStartup(targetRepoDir, runsDir, git);
-      return { killedPgids: [...res.killedPgids], cleanedTmp: res.cleanedTmp };
-    },
-  });
-
   const scoutTool = tool({
     name: "scout_files",
     description: "Rank eligible src/*.ts files by SonarQube line coverage.",
@@ -177,7 +167,6 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
     name: "Mutant Shift Overnight",
     steps: [
       inputStep("start"),
-      toolStep("reconcile", reconcileTool),
       toolStep("scout", scoutTool),
       toolStep("mutate_and_fix", processFilesTool, { inputFrom: "nodes.scout.content" }),
       toolStep("report", reportTool),
@@ -185,7 +174,10 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
     ],
   });
 
-  const app = createOmega({ tools: [reconcileTool, scoutTool, processFilesTool, reportTool] });
+  // Always reconcile orphaned child PGIDs, .stryker-tmp, and dirty git state before run or resume.
+  await reconcileOnStartup(targetRepoDir, runsDir, git);
+
+  const app = createOmega({ tools: [scoutTool, processFilesTool, reportTool] });
   const existingRuns = await runStore.list();
   const resumable = existingRuns.find((r) => r.status === "failed" || r.status === "waiting");
 
