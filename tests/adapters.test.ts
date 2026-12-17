@@ -114,15 +114,17 @@ describe("adapters", () => {
     expect(systemClock.now()).toBeInstanceOf(Date);
   });
 
-  test("createOmegaTirionRunner forwards env allowlist and handles non-zero exit", async () => {
+  test("createOmegaTirionRunner forwards env allowlist, TIRION_MODEL, and handles non-zero exit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-tirion-adp-"));
+    process.env.TIRION_MODEL = "recursive/flint-v1.1:free";
     const tirion = createOmegaTirionRunner(process.execPath);
     const res = await tirion.run({
       cwd: dir,
       promptFileRelative: "missing-prompt.md",
-      timeoutMs: 5000,
+      timeoutMs: 90_000,
     });
     expect(res.exitCode).not.toBe(0);
+    delete process.env.TIRION_MODEL;
     rmSync(dir, { recursive: true, force: true });
   });
 });
