@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { withRateLimitBackoff } from "../src/ledger.js";
+import { readLedgerEvents, withRateLimitBackoff } from "../src/ledger.js";
 import { runMutantShift } from "../src/workflow.js";
 import type { Clock, GitClient, ProcessRunner } from "../src/types.js";
 
@@ -102,6 +102,9 @@ describe("workflow & backoff", () => {
     expect(existsSync(join(runs, "omega-runs.json"))).toBe(true);
     expect(existsSync(res.mdPath)).toBe(true);
     expect(existsSync(res.htmlPath)).toBe(true);
+    const drillEvents = readLedgerEvents(runs);
+    expect(drillEvents.some((e) => e.type === "stryker_baseline")).toBe(true);
+    expect(drillEvents.some((e) => e.type === "cluster_outcome" && e.data.outcome === "KILLED")).toBe(true);
 
     // Also verify live mode with PR publish path
     process.env.TARGET_GITHUB_REPO = "org/ufo";

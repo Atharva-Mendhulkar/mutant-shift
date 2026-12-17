@@ -82,6 +82,7 @@ function buildTirionPrompt(cluster: MutantCluster, verdictRelPath: string): stri
     `   {"status":"killed"|"suspected_bug"|"gave_up","summary":"...","bugLocation":"optional"}`,
     `4. If a mutant reveals a real production bug, do NOT write a bug-pinning test; return status "suspected_bug".`,
     `5. If mutants are equivalent, return status "gave_up".`,
+    `6. Run \`pnpm exec vitest run\` (never use the \`timeout\` shell command) and write the verdict JSON immediately once tests pass.`,
     ``,
     cluster.brief,
   ].join("\n");

@@ -18,6 +18,7 @@ async function main(): Promise<void> {
   const runsDir = readArg(args, "--runs") ?? resolve("runs");
   const maxFilesRaw = readArg(args, "--max-files");
   const maxFiles = maxFilesRaw ? Number.parseInt(maxFilesRaw, 10) : mode === "offline-drill" ? 1 : undefined;
+  const targetFile = readArg(args, "--file");
   const offlinePatchPath =
     mode === "offline-drill" ? resolve("fixtures", "ufo-url-patch.diff") : undefined;
 
@@ -26,6 +27,7 @@ async function main(): Promise<void> {
     targetRepoDir,
     runsDir,
     maxFiles,
+    targetFile,
     offlinePatchPath,
   });
 

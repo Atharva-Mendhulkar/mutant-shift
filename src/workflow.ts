@@ -34,6 +34,7 @@ export interface ShiftOptions {
   readonly targetRepoDir: string;
   readonly runsDir: string;
   readonly maxFiles?: number;
+  readonly targetFile?: string;
   readonly offlinePatchPath?: string;
   readonly deps?: {
     readonly runner?: ProcessRunner;
@@ -80,8 +81,13 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
     inputSchema: { type: "object", properties: {} },
     execute: async () => {
       const queue = await runScout(targetRepoDir, runsDir, sonarProjectKey, sonar);
-      const sliced = options.maxFiles ? queue.slice(0, options.maxFiles) : queue;
-      return sliced.map((item) => ({ file: item.file, lineCoverage: item.lineCoverage }));
+      const filtered = options.targetFile
+        ? queue.filter((q) => q.file === options.targetFile)
+        : queue;
+      const sliced = options.maxFiles ? filtered.slice(0, options.maxFiles) : filtered;
+      return {
+        queue: sliced.map((item) => ({ file: item.file, lineCoverage: item.lineCoverage })),
+      };
     },
   });
 
@@ -90,8 +96,11 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
     description: "Run Stryker, triage clusters, invoke Tirion/patch, guard, and open PRs.",
     inputSchema: { type: "object", properties: { queue: { type: "array" } } },
     execute: async (input: unknown) => {
-      const raw = input as readonly FileCoverageEntry[] | { readonly queue?: readonly FileCoverageEntry[] };
-      const queue = Array.isArray(raw) ? raw : ((raw as { readonly queue?: readonly FileCoverageEntry[] }).queue ?? []);
+      const raw = input as {
+        readonly queue?: readonly FileCoverageEntry[];
+        readonly content?: { readonly queue?: readonly FileCoverageEntry[] };
+      };
+      const queue = raw.queue ?? raw.content?.queue ?? [];
       const summaries: Array<{ [key: string]: JsonValue }> = [];
 
       for (const item of queue) {
@@ -170,7 +179,7 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
       inputStep("start"),
       toolStep("reconcile", reconcileTool),
       toolStep("scout", scoutTool),
-      toolStep("mutate_and_fix", processFilesTool),
+      toolStep("mutate_and_fix", processFilesTool, { inputFrom: "nodes.scout.content" }),
       toolStep("report", reportTool),
       outputStep("done"),
     ],

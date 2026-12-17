@@ -214,7 +214,8 @@ export function createOmegaTirionRunner(
         }
       }
 
-      const timeoutSeconds = Math.max(1, Math.floor(timeoutMs / 1000));
+      const internalTimeoutMs = timeoutMs > 60_000 ? timeoutMs - 30_000 : timeoutMs;
+      const timeoutSeconds = Math.max(1, Math.floor(internalTimeoutMs / 1000));
       const permissionMode = process.env.TIRION_PERMISSION_MODE ?? "allow-and-record";
       const modelArgs = process.env.TIRION_MODEL
         ? ["--build-base-model", process.env.TIRION_MODEL]
