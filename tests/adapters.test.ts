@@ -118,13 +118,20 @@ describe("adapters", () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-tirion-adp-"));
     process.env.TIRION_MODEL = "recursive/flint-v1.1:free";
     const tirion = createOmegaTirionRunner(process.execPath);
-    const res = await tirion.run({
+    const res1 = await tirion.run({
       cwd: dir,
       promptFileRelative: "missing-prompt.md",
       timeoutMs: 90_000,
     });
-    expect(res.exitCode).not.toBe(0);
+    expect(res1.exitCode).not.toBe(0);
     delete process.env.TIRION_MODEL;
+
+    const res2 = await tirion.run({
+      cwd: dir,
+      promptFileRelative: "missing-prompt.md",
+      timeoutMs: 5_000,
+    });
+    expect(res2.exitCode).not.toBe(0);
     rmSync(dir, { recursive: true, force: true });
   });
 });

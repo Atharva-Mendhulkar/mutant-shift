@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { deterministicClusters, triageClusters } from "../src/triage.js";
+import { deterministicClusters, parseTriageResponse, triageClusters } from "../src/triage.js";
 import type { MutantRecord } from "../src/types.js";
 
 function makeMutant(line: number): MutantRecord {
@@ -35,5 +35,21 @@ describe("triage", () => {
 
   test("deterministicClusters returns empty array for empty input", () => {
     expect(deterministicClusters("src/url.ts", [])).toEqual([]);
+  });
+
+  test("parseTriageResponse parses LLM JSON clusters and falls back on malformed output", () => {
+    const mutants = [10, 20, 30].map(makeMutant);
+    const parsed = parseTriageResponse(
+      JSON.stringify([{ indices: [0, 2], brief: "Cluster A" }]),
+      "src/url.ts",
+      mutants,
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].mutants).toHaveLength(2);
+    expect(parsed[0].brief).toBe("Cluster A");
+
+    const fallback = parseTriageResponse("no json array here", "src/url.ts", mutants);
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].mutants).toHaveLength(3);
   });
 });

@@ -28,6 +28,38 @@ export function deterministicClusters(
   return clusters;
 }
 
+export function parseTriageResponse(
+  rawText: string,
+  file: string,
+  mutants: readonly MutantRecord[],
+): readonly MutantCluster[] {
+  const start = rawText.indexOf("[");
+  const end = rawText.lastIndexOf("]");
+  if (start === -1 || end <= start) {
+    return deterministicClusters(file, mutants, 3);
+  }
+
+  const parsed = JSON.parse(rawText.slice(start, end + 1)) as Array<{
+    indices?: number[];
+    brief?: string;
+  }>;
+  const clusters: MutantCluster[] = [];
+  for (const item of parsed) {
+    const slice = (item.indices ?? [])
+      .map((idx) => mutants[idx])
+      .filter((m): m is MutantRecord => m !== undefined);
+    if (slice.length > 0) {
+      clusters.push({
+        file,
+        batchHash: computeBatchHash(slice),
+        mutants: slice,
+        brief: item.brief ?? `Kill ${slice.length} mutants in ${file}`,
+      });
+    }
+  }
+  return clusters.length > 0 ? clusters : deterministicClusters(file, mutants, 3);
+}
+
 export async function triageClusters(options: {
   readonly file: string;
   readonly mutants: readonly MutantRecord[];
@@ -59,32 +91,7 @@ export async function triageClusters(options: {
       },
     );
 
-    const rawText = JSON.stringify(result);
-    const start = rawText.indexOf("[");
-    const end = rawText.lastIndexOf("]");
-    if (start === -1 || end <= start) {
-      return deterministicClusters(options.file, options.mutants, 3);
-    }
-
-    const parsed = JSON.parse(rawText.slice(start, end + 1)) as Array<{
-      indices?: number[];
-      brief?: string;
-    }>;
-    const clusters: MutantCluster[] = [];
-    for (const item of parsed) {
-      const slice = (item.indices ?? [])
-        .map((idx) => options.mutants[idx])
-        .filter((m): m is MutantRecord => m !== undefined);
-      if (slice.length > 0) {
-        clusters.push({
-          file: options.file,
-          batchHash: computeBatchHash(slice),
-          mutants: slice,
-          brief: item.brief ?? `Kill ${slice.length} mutants in ${options.file}`,
-        });
-      }
-    }
-    return clusters.length > 0 ? clusters : deterministicClusters(options.file, options.mutants, 3);
+    return parseTriageResponse(JSON.stringify(result), options.file, options.mutants);
   } catch {
     return deterministicClusters(options.file, options.mutants, 3);
   }

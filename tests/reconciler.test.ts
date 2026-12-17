@@ -6,6 +6,7 @@ import { writeJsonAtomic } from "../src/ledger.js";
 import {
   defaultProcessInspector,
   readActivePids,
+  readPsMeta,
   reconcileOnStartup,
   registerActivePid,
   unregisterActivePid,
@@ -93,6 +94,7 @@ describe("reconciler", () => {
 
     const selfMeta = defaultProcessInspector.readProcessMeta(process.pid);
     expect(selfMeta?.cmdline.length).toBeGreaterThan(0);
+    expect(readPsMeta(process.pid)?.cmdline.length).toBeGreaterThan(0);
     expect(defaultProcessInspector.readProcessMeta(999_999_999)).toBeUndefined();
   });
 });

@@ -1,13 +1,15 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { publishFilePr } from "../src/gatekeeper.js";
+import { parseCliArgs } from "../src/index.js";
 import { appendLedgerEvent, writeJsonAtomic } from "../src/ledger.js";
 import { reconcileOnStartup, registerActivePid } from "../src/reconciler.js";
 import { generateMorningReport } from "../src/report.js";
 import { isEligibleSourceFile, rankFilesByCoverage } from "../src/scout.js";
 import { deterministicClusters } from "../src/triage.js";
+import { createOmegaTirionRunner } from "../src/adapters.js";
 import type { Clock, GitClient, ProcessRunner, SonarClient } from "../src/types.js";
 
 function makeFakeGit(): GitClient & { readonly resetCalls: number } {
@@ -143,6 +145,71 @@ describe("gatekeeper & report", () => {
     const clusters = deterministicClusters("src/url.ts", []);
     expect(clusters).toEqual([]);
 
+    const cliOpts = parseCliArgs(["--mode", "offline-drill", "--file", "src/url.ts", "--max-files", "2"]);
+    expect(cliOpts.mode).toBe("offline-drill");
+    expect(cliOpts.targetFile).toBe("src/url.ts");
+    expect(cliOpts.maxFiles).toBe(2);
+
     rmSync(runs, { recursive: true, force: true });
+  });
+});
+
+describe("Tirion runner env sanitization", () => {
+  test("SONAR_TOKEN, GITHUB_TOKEN, GH_TOKEN are never passed to child process", async () => {
+    // Save original env
+    const originalEnv = { ...process.env };
+    // Set privileged tokens
+    process.env.SONAR_TOKEN = "sonar-secret";
+    process.env.GITHUB_TOKEN = "github-secret";
+    process.env.GH_TOKEN = "gh-secret";
+    // Set allowed env vars
+    process.env.HOME = "/home/test";
+    process.env.PATH = "/usr/bin:/bin";
+    process.env.TIRION_CUSTOM = "custom-value";
+    process.env.ANTHROPIC_API_KEY = "anthropic-key";
+
+    let capturedEnv: Record<string, string> | undefined;
+    const mockRunner = {
+      async run({ profile }: { profile: { env: Record<string, string> } }) {
+        capturedEnv = profile.env;
+        return { exitCode: 0, stdout: "{}", stderr: "", timedOut: false };
+      },
+    };
+
+    // We need to test the env filtering logic. Since createOmegaTirionRunner uses CommandSubagentRunner
+    // internally, we'll test by creating a runner and checking the profile env.
+    // For this test, we'll directly test the filtering logic by importing and calling a helper.
+    // But since the filtering is inline, we'll test via a mock CommandSubagentRunner.
+    // Instead, let's verify the filtering by checking what createOmegaTirionRunner would produce.
+
+    // Re-import to get fresh module with modified env
+    vi.resetModules();
+    const { createOmegaTirionRunner: createRunner } = await import("../src/adapters.js");
+    const tirion = createRunner();
+
+    // Mock the CommandSubagentRunner.run to capture the profile
+    const { CommandSubagentRunner } = await import("@future-agi/omega-core");
+    const originalRun = CommandSubagentRunner.prototype.run;
+    CommandSubagentRunner.prototype.run = async function (options: { profile: { env: Record<string, string> } }) {
+      capturedEnv = options.profile.env;
+      return { exitCode: 0, stdout: "{}", stderr: "", timedOut: false };
+    };
+
+    try {
+      await tirion.run({ cwd: ".", promptFileRelative: "test.md", timeoutMs: 60_000 });
+      expect(capturedEnv).toBeDefined();
+      expect(capturedEnv!.SONAR_TOKEN).toBeUndefined();
+      expect(capturedEnv!.GITHUB_TOKEN).toBeUndefined();
+      expect(capturedEnv!.GH_TOKEN).toBeUndefined();
+      // Allowed vars should be present
+      expect(capturedEnv!.HOME).toBe("/home/test");
+      expect(capturedEnv!.PATH).toBe("/usr/bin:/bin");
+      expect(capturedEnv!.TIRION_CUSTOM).toBe("custom-value");
+      expect(capturedEnv!.ANTHROPIC_API_KEY).toBe("anthropic-key");
+    } finally {
+      CommandSubagentRunner.prototype.run = originalRun;
+      // Restore original env
+      process.env = originalEnv;
+    }
   });
 });
