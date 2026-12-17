@@ -60,12 +60,16 @@ export async function triageClusters(options: {
     );
 
     const rawText = JSON.stringify(result);
-    const jsonMatch = /\[[\s\S]*\]/.exec(rawText);
-    if (!jsonMatch) {
+    const start = rawText.indexOf("[");
+    const end = rawText.lastIndexOf("]");
+    if (start === -1 || end <= start) {
       return deterministicClusters(options.file, options.mutants, 3);
     }
 
-    const parsed = JSON.parse(jsonMatch[0]) as Array<{ indices?: number[]; brief?: string }>;
+    const parsed = JSON.parse(rawText.slice(start, end + 1)) as Array<{
+      indices?: number[];
+      brief?: string;
+    }>;
     const clusters: MutantCluster[] = [];
     for (const item of parsed) {
       const slice = (item.indices ?? [])

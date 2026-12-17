@@ -20,8 +20,11 @@ export function parseTirionVerdict(verdictPath: string, stdout: string): TirionV
   if (existsSync(verdictPath)) {
     raw = readFileSync(verdictPath, "utf8").trim();
   } else {
-    const match = /\{[\s\S]*"status"\s*:\s*"(killed|suspected_bug|gave_up)"[\s\S]*\}/.exec(stdout);
-    if (match) raw = match[0];
+    const start = stdout.indexOf("{");
+    const end = stdout.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      raw = stdout.slice(start, end + 1);
+    }
   }
   if (!raw) return undefined;
 

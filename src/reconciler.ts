@@ -28,7 +28,7 @@ function readLinuxProcMeta(pid: number): { readonly startTime: string; readonly 
 
 function readPsMeta(pid: number): { readonly startTime: string; readonly cmdline: string } | undefined {
   try {
-    const out = execFileSync("ps", ["-p", String(pid), "-o", "lstart=,command="], {
+    const out = execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart=,command="], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
