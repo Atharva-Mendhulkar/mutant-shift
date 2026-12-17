@@ -216,6 +216,7 @@ export function createOmegaTirionRunner(
 
       const timeoutSeconds = Math.max(1, Math.floor(timeoutMs / 1000));
       const permissionMode = process.env.TIRION_PERMISSION_MODE ?? "fail-on-ask";
+      const modelArgs = process.env.TIRION_MODEL ? ["--model", process.env.TIRION_MODEL] : [];
 
       const profile = createShellSubagentProfile({
         id: "tirion-worker",
@@ -230,6 +231,7 @@ export function createOmegaTirionRunner(
           "result-json",
           "--timeout",
           String(timeoutSeconds),
+          ...modelArgs,
         ],
         env,
         timeoutMs,
