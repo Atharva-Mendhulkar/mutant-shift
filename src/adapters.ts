@@ -196,6 +196,18 @@ export function createOmegaTirionRunner(
 ): TirionRunner {
   const runner = new CommandSubagentRunner();
 
+  // Privileged tokens that must NEVER be passed to Tirion child process
+  const PRIVILEGED_TOKENS = new Set(["SONAR_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]);
+  const AWS_ENV_VARS = new Set([
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+  ]);
+
   return {
     async run({ cwd, promptFileRelative, timeoutMs }) {
       const controller = new AbortController();
@@ -205,9 +217,11 @@ export function createOmegaTirionRunner(
       for (const [key, val] of Object.entries(process.env)) {
         if (
           val !== undefined &&
+          !PRIVILEGED_TOKENS.has(key) &&
           (key === "HOME" ||
             key === "PATH" ||
             key.startsWith("TIRION_") ||
+            AWS_ENV_VARS.has(key) ||
             key.endsWith("_API_KEY"))
         ) {
           env[key] = val;
@@ -220,6 +234,8 @@ export function createOmegaTirionRunner(
       const modelArgs = process.env.TIRION_MODEL
         ? ["--build-base-model", process.env.TIRION_MODEL]
         : [];
+      // TIRION_TIMEOUT_MS is respected via the timeoutMs parameter passed from processCluster;
+      // the Math.floor((timeoutMs - 30_000) / 1000) conversion to seconds for --timeout is preserved.
 
       const profile = createShellSubagentProfile({
         id: "tirion-worker",

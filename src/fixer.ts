@@ -8,6 +8,7 @@ import type {
   ClusterOutcome,
   GitClient,
   MutantCluster,
+  MutantRecord,
   ProcessRunner,
   TirionRunner,
   TirionVerdict,
@@ -72,9 +73,63 @@ export async function recordSuspectedEquivalent(
   });
 }
 
-function buildTirionPrompt(cluster: MutantCluster, verdictRelPath: string): string {
+function buildMutantDetails(cluster: MutantCluster, targetRepoDir: string): string {
+  const sourceFilePath = join(targetRepoDir, cluster.file);
+  let sourceContent = "";
+  try {
+    sourceContent = readFileSync(sourceFilePath, "utf8");
+  } catch {
+    sourceContent = "<could not read source file>";
+  }
+  const sourceLines = sourceContent.split("\n");
+
+  return cluster.mutants
+    .map((m: MutantRecord, idx: number) => {
+      const startLine = Math.max(1, m.startLine);
+      const endLine = Math.min(sourceLines.length, m.endLine);
+      const snippetStart = Math.max(0, startLine - 3);
+      const snippetEnd = Math.min(sourceLines.length, endLine + 2);
+      const snippet = sourceLines.slice(snippetStart, snippetEnd).join("\n");
+      const originalLine = sourceLines[startLine - 1] ?? "<line out of range>";
+      return [
+        `Mutant ${idx + 1}:`,
+        `  Key: ${m.key}`,
+        `  Location: ${cluster.file}:${m.startLine}:${m.startCol}-${m.endLine}:${m.endCol}`,
+        `  Mutator: ${m.mutatorName}`,
+        `  Original line: ${originalLine.trim()}`,
+        `  Replacement: ${m.replacement}`,
+        `  Diff: ${originalLine.trim()} -> ${m.replacement}`,
+        `  Context (lines ${snippetStart + 1}-${snippetEnd}):`,
+        snippet.split("\n").map((l, i) => `    ${snippetStart + i + 1}: ${l}`).join("\n"),
+      ].join("\n");
+    })
+    .join("\n\n");
+}
+
+function determineTargetTestFile(cluster: MutantCluster, targetRepoDir: string): string {
+  const baseName = cluster.file.replace(/^src\//, "").replace(/\.ts$/, "");
+  const candidateTestPaths = [`test/${baseName}.test.ts`, `tests/${baseName}.test.ts`];
+  let targetTestFile = candidateTestPaths[0];
+  for (const candidate of candidateTestPaths) {
+    if (existsSync(join(targetRepoDir, candidate))) {
+      targetTestFile = candidate;
+      break;
+    }
+  }
+  return targetTestFile;
+}
+
+function buildTirionPrompt(
+  cluster: MutantCluster,
+  verdictRelPath: string,
+  targetRepoDir: string,
+): string {
+  const targetTestFile = determineTargetTestFile(cluster, targetRepoDir);
+  const mutantDetails = buildMutantDetails(cluster, targetRepoDir);
+
   return [
     `You are fixing surviving mutation-testing mutants in ${cluster.file}.`,
+    `Target test file: ${targetTestFile} (ONLY edit this file; do NOT explore other files).`,
     `Rules:`,
     `1. ONLY add or update tests under test/ or tests/. NEVER modify src/ production files.`,
     `2. NEVER use .skip, .only, .todo, NOSONAR, snapshots, or weak-only matchers (toBeDefined/toBeTruthy/not.toBeNull).`,
@@ -82,9 +137,18 @@ function buildTirionPrompt(cluster: MutantCluster, verdictRelPath: string): stri
     `   {"status":"killed"|"suspected_bug"|"gave_up","summary":"...","bugLocation":"optional"}`,
     `4. If a mutant reveals a real production bug, do NOT write a bug-pinning test; return status "suspected_bug".`,
     `5. If mutants are equivalent, return status "gave_up".`,
-    `6. Run \`pnpm exec vitest run\` (never use the \`timeout\` shell command) and write the verdict JSON immediately once tests pass.`,
+    `6. Run \`pnpm exec vitest run ${targetTestFile}\` ONCE (never use the \`timeout\` shell command) and write the verdict JSON immediately once tests pass.`,
     ``,
-    cluster.brief,
+    `MUTANT DETAILS (source snippets + exact diffs):`,
+    mutantDetails,
+    ``,
+    `STRICT 4-STEP LOOP - DO NOT DEVIATE:`,
+    `1. READ the target test file (${targetTestFile}).`,
+    `2. ADD focused behavioral assertions that kill the listed mutants (or identify a real production bug WITHOUT editing source code).`,
+    `3. RUN \`pnpm exec vitest run ${targetTestFile}\` ONCE to confirm green.`,
+    `4. IMMEDIATELY output the required JSON verdict (killed | suspected_bug | gave_up) to ${verdictRelPath} and STOP.`,
+    ``,
+    `Do not read other files. Do not run extra commands. Do not ramble. Follow the 4 steps and exit.`,
   ].join("\n");
 }
 
@@ -119,14 +183,20 @@ export async function processCluster(options: {
     mkdirSync(tmpDir, { recursive: true });
     const promptRel = `${PROMPT_DIR_REL}/prompt-${cluster.batchHash}.md`;
     const verdictRel = `${PROMPT_DIR_REL}/verdict-${cluster.batchHash}.json`;
-    writeFileSync(join(targetRepoDir, promptRel), buildTirionPrompt(cluster, verdictRel), "utf8");
+    writeFileSync(
+      join(targetRepoDir, promptRel),
+      buildTirionPrompt(cluster, verdictRel, targetRepoDir),
+      "utf8",
+    );
 
+    const envTimeout = Number(process.env.TIRION_TIMEOUT_MS);
+    const defaultTimeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
     const cmdResult = await withRateLimitBackoff(
       () =>
         tirion.run({
           cwd: targetRepoDir,
           promptFileRelative: promptRel,
-          timeoutMs: options.timeoutMs ?? 300_000,
+          timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
         }),
       runsDir,
       clock,

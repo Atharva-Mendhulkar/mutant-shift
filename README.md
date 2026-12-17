@@ -15,6 +15,12 @@ Overnight mutation-testing agent crew built on **Omega** (`@future-agi/omega-cor
 
 - Node.js `22.24.0` (or `>=22.18.0`)
 - Copy `.env.example` to `.env` and fill in tokens for live overnight runs.
+- If using Tirion with AWS Bedrock (`bedrock-dev` profile), authenticate in this directory before running:
+
+```bash
+aws login --profile bedrock-dev
+tirion config validate
+```
 
 ```bash
 npm install

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -114,9 +114,20 @@ describe("adapters", () => {
     expect(systemClock.now()).toBeInstanceOf(Date);
   });
 
-  test("createOmegaTirionRunner forwards env allowlist, TIRION_MODEL, and handles non-zero exit", async () => {
+  test("createOmegaTirionRunner forwards env allowlist, AWS vars, TIRION_MODEL, and strips privileged tokens", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-tirion-adp-"));
+    const envScript = join(dir, "print-env.cjs");
+    writeFileSync(
+      envScript,
+      "console.log(JSON.stringify({ aws: process.env.AWS_PROFILE, sonar: process.env.SONAR_TOKEN, gh: process.env.GITHUB_TOKEN, gh2: process.env.GH_TOKEN, args: process.argv.slice(2) }));",
+      "utf8",
+    );
     process.env.TIRION_MODEL = "recursive/flint-v1.1:free";
+    process.env.AWS_PROFILE = "bedrock-dev";
+    process.env.SONAR_TOKEN = "secret-sonar";
+    process.env.GITHUB_TOKEN = "secret-gh";
+    process.env.GH_TOKEN = "secret-gh2";
+
     const tirion = createOmegaTirionRunner(process.execPath);
     const res1 = await tirion.run({
       cwd: dir,
@@ -124,14 +135,39 @@ describe("adapters", () => {
       timeoutMs: 90_000,
     });
     expect(res1.exitCode).not.toBe(0);
-    delete process.env.TIRION_MODEL;
 
-    const res2 = await tirion.run({
+    // Verify env forwarding and stripping via an executable wrapper script
+    const wrapper = join(dir, "tirion-mock.sh");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${envScript}" "$@"\n`, "utf8");
+    chmodSync(wrapper, 0o755);
+    const mockTirion = createOmegaTirionRunner(wrapper);
+    const resEnv = await mockTirion.run({
       cwd: dir,
-      promptFileRelative: "missing-prompt.md",
-      timeoutMs: 5_000,
+      promptFileRelative: "prompt.md",
+      timeoutMs: 90_000,
     });
-    expect(res2.exitCode).not.toBe(0);
+    expect(resEnv.exitCode).toBe(0);
+    const parsed = JSON.parse(resEnv.stdout.trim()) as {
+      aws?: string;
+      sonar?: string;
+      gh?: string;
+      gh2?: string;
+      args: string[];
+    };
+    expect(parsed.aws).toBe("bedrock-dev");
+    expect(parsed.sonar).toBeUndefined();
+    expect(parsed.gh).toBeUndefined();
+    expect(parsed.gh2).toBeUndefined();
+    expect(parsed.args).toContain("--timeout");
+    expect(parsed.args).toContain("60");
+    expect(parsed.args).toContain("--build-base-model");
+    expect(parsed.args).toContain("recursive/flint-v1.1:free");
+
+    delete process.env.TIRION_MODEL;
+    delete process.env.AWS_PROFILE;
+    delete process.env.SONAR_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
     rmSync(dir, { recursive: true, force: true });
   });
 });
