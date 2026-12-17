@@ -1,0 +1,17 @@
+diff --git a/test/url.test.ts b/test/url.test.ts
+index 1234567..89abcdef 100644
+--- a/test/url.test.ts
++++ b/test/url.test.ts
+@@ -72,5 +72,12 @@ describe("url", () => {
+         expect(() => new $URL(t.input as any)).toThrow(new TypeError(t.out));
+       });
+     }
+   });
+ });
++
++describe("url href protocol+absolute", () => {
++  test("renders protocol without double-slash when not absolute", () => {
++    const url = new $URL("mailto:user@example.com");
++    expect(url.href).toBe("mailto:user@example.com");
++  });
++});

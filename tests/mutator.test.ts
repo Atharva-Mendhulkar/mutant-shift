@@ -1,0 +1,116 @@
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { computeMutantKey, fileSlug, parseMutationReport, runStrykerForFile } from "../src/mutator.js";
+import type { ProcessRunner } from "../src/types.js";
+
+describe("computeMutantKey", () => {
+  test("produces deterministic sha256 including start/end line and col", () => {
+    const a = computeMutantKey({
+      file: "src/url.ts",
+      startLine: 112,
+      startCol: 12,
+      endLine: 112,
+      endCol: 47,
+      mutatorName: "LogicalOperator",
+      replacement: "this.hasProtocol || this.isAbsolute",
+    });
+    const b = computeMutantKey({
+      file: "src/url.ts",
+      startLine: 112,
+      startCol: 13,
+      endLine: 112,
+      endCol: 47,
+      mutatorName: "LogicalOperator",
+      replacement: "this.hasProtocol || this.isAbsolute",
+    });
+    expect(a).toHaveLength(64);
+    expect(a).not.toBe(b);
+  });
+});
+
+describe("fileSlug", () => {
+  test("normalizes src path to branch-safe slug", () => {
+    expect(fileSlug("src/structs/types.ts")).toBe("structs-types");
+  });
+});
+
+describe("parseMutationReport", () => {
+  test("separates NoCoverage from Survived and ranks Tier 1 priority mutators first", () => {
+    const report = {
+      files: {
+        "src/url.ts": {
+          mutants: [
+            {
+              mutatorName: "StringLiteral",
+              replacement: '""',
+              status: "Killed",
+              location: { start: { line: 10, column: 1 }, end: { line: 10, column: 5 } },
+            },
+            {
+              mutatorName: "StringLiteral",
+              replacement: '""',
+              status: "Survived",
+              location: { start: { line: 20, column: 1 }, end: { line: 20, column: 5 } },
+            },
+            {
+              mutatorName: "LogicalOperator",
+              replacement: "a || b",
+              status: "Survived",
+              location: { start: { line: 112, column: 12 }, end: { line: 112, column: 47 } },
+            },
+            {
+              mutatorName: "BlockStatement",
+              replacement: "{}",
+              status: "NoCoverage",
+              location: { start: { line: 97, column: 1 }, end: { line: 99, column: 2 } },
+            },
+          ],
+        },
+      },
+    };
+
+    const parsed = parseMutationReport(report, "src/url.ts");
+    expect(parsed.totalMutants).toBe(4);
+    expect(parsed.killed).toBe(1);
+    expect(parsed.noCoverage).toBe(1);
+    expect(parsed.noCoverageMutants).toHaveLength(1);
+    expect(parsed.survived).toHaveLength(2);
+    expect(parsed.survived[0].lane).toBe("tier1_priority");
+    expect(parsed.survived[0].mutatorName).toBe("LogicalOperator");
+    expect(parsed.survived[1].lane).toBe("tier2_other_survived");
+    expect(parsed.mutationScore).toBe(25);
+  });
+});
+
+describe("runStrykerForFile", () => {
+  test("deletes stale mutation.json, passes per-file incrementalFile, and parses output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-mut-"));
+    const repo = join(dir, "repo");
+    const runs = join(dir, "runs");
+    const mutDir = join(repo, "reports", "mutation");
+    mkdirSync(mutDir, { recursive: true });
+    writeFileSync(join(mutDir, "mutation.json"), "stale", "utf8");
+
+    const seenArgs: string[][] = [];
+    const runner: ProcessRunner = {
+      async run(_cmd, args) {
+        seenArgs.push([...args]);
+        expect(existsSync(join(mutDir, "mutation.json"))).toBe(false);
+        writeFileSync(
+          join(mutDir, "mutation.json"),
+          JSON.stringify({ files: { "src/url.ts": { mutants: [] } } }),
+        );
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const res = await runStrykerForFile(repo, runs, "src/url.ts", runner);
+    expect(res.mutationScore).toBe(100);
+    expect(seenArgs[0]).toContain("--incrementalFile");
+    expect(seenArgs[0]).toContain("reports/incremental/url.json");
+
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

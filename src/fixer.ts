@@ -1,0 +1,248 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { FileMemoryStore } from "@future-agi/omega-memory";
+import { runDiffGuardAndProof } from "./guard.js";
+import { appendLedgerEvent, withRateLimitBackoff } from "./ledger.js";
+import type {
+  Clock,
+  ClusterOutcome,
+  GitClient,
+  MutantCluster,
+  ProcessRunner,
+  TirionRunner,
+  TirionVerdict,
+} from "./types.js";
+
+const PROMPT_DIR_REL = ".mutant-shift-tmp";
+
+export function parseTirionVerdict(verdictPath: string, stdout: string): TirionVerdict | undefined {
+  let raw = "";
+  if (existsSync(verdictPath)) {
+    raw = readFileSync(verdictPath, "utf8").trim();
+  } else {
+    const match = /\{[\s\S]*"status"\s*:\s*"(killed|suspected_bug|gave_up)"[\s\S]*\}/.exec(stdout);
+    if (match) raw = match[0];
+  }
+  if (!raw) return undefined;
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<TirionVerdict>;
+    if (
+      parsed.status === "killed" ||
+      parsed.status === "suspected_bug" ||
+      parsed.status === "gave_up"
+    ) {
+      return {
+        status: parsed.status,
+        summary: typeof parsed.summary === "string" ? parsed.summary : "",
+        testFiles: Array.isArray(parsed.testFiles) ? parsed.testFiles : undefined,
+        bugLocation: typeof parsed.bugLocation === "string" ? parsed.bugLocation : undefined,
+      };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function isSuspectedEquivalent(
+  memoryStore: FileMemoryStore,
+  mutantKey: string,
+): Promise<boolean> {
+  const records = await memoryStore.list("global");
+  return records.some((r) => r.tags?.includes(`key:${mutantKey}`));
+}
+
+export async function recordSuspectedEquivalent(
+  memoryStore: FileMemoryStore,
+  mutantKey: string,
+  file: string,
+  reason: string,
+): Promise<void> {
+  await memoryStore.put({
+    scope: "global",
+    kind: "semantic",
+    content: `SUSPECTED_EQUIVALENT mutant ${mutantKey} in ${file}: ${reason}`,
+    tags: ["SUSPECTED_EQUIVALENT", file, `key:${mutantKey}`],
+    importance: 0.8,
+    metadata: { mutantKey, file, status: "SUSPECTED_EQUIVALENT" },
+  });
+}
+
+function buildTirionPrompt(cluster: MutantCluster, verdictRelPath: string): string {
+  return [
+    `You are fixing surviving mutation-testing mutants in ${cluster.file}.`,
+    `Rules:`,
+    `1. ONLY add or update tests under test/ or tests/. NEVER modify src/ production files.`,
+    `2. NEVER use .skip, .only, .todo, NOSONAR, snapshots, or weak-only matchers (toBeDefined/toBeTruthy/not.toBeNull).`,
+    `3. Write your final JSON verdict to ${verdictRelPath} with schema:`,
+    `   {"status":"killed"|"suspected_bug"|"gave_up","summary":"...","bugLocation":"optional"}`,
+    `4. If a mutant reveals a real production bug, do NOT write a bug-pinning test; return status "suspected_bug".`,
+    `5. If mutants are equivalent, return status "gave_up".`,
+    ``,
+    cluster.brief,
+  ].join("\n");
+}
+
+function cleanupTempDir(targetRepoDir: string): void {
+  const tmpDir = join(targetRepoDir, PROMPT_DIR_REL);
+  if (existsSync(tmpDir)) {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function processCluster(options: {
+  readonly targetRepoDir: string;
+  readonly runsDir: string;
+  readonly cluster: MutantCluster;
+  readonly memoryStore: FileMemoryStore;
+  readonly git: GitClient;
+  readonly runner: ProcessRunner;
+  readonly tirion: TirionRunner;
+  readonly clock: Clock;
+  readonly offlinePatchPath?: string;
+  readonly timeoutMs?: number;
+}): Promise<{ readonly outcome: ClusterOutcome; readonly killedKeys: readonly string[] }> {
+  const { targetRepoDir, runsDir, cluster, memoryStore, git, runner, tirion, clock } = options;
+
+  let verdict: TirionVerdict | undefined;
+
+  if (options.offlinePatchPath) {
+    await git.applyPatch(targetRepoDir, options.offlinePatchPath);
+    verdict = { status: "killed", summary: "Applied recorded offline-drill patch fixture" };
+  } else {
+    const tmpDir = join(targetRepoDir, PROMPT_DIR_REL);
+    mkdirSync(tmpDir, { recursive: true });
+    const promptRel = `${PROMPT_DIR_REL}/prompt-${cluster.batchHash}.md`;
+    const verdictRel = `${PROMPT_DIR_REL}/verdict-${cluster.batchHash}.json`;
+    writeFileSync(join(targetRepoDir, promptRel), buildTirionPrompt(cluster, verdictRel), "utf8");
+
+    const cmdResult = await withRateLimitBackoff(
+      () =>
+        tirion.run({
+          cwd: targetRepoDir,
+          promptFileRelative: promptRel,
+          timeoutMs: options.timeoutMs ?? 300_000,
+        }),
+      runsDir,
+      clock,
+    );
+
+    verdict = parseTirionVerdict(join(targetRepoDir, verdictRel), cmdResult.stdout);
+    cleanupTempDir(targetRepoDir);
+
+    if (cmdResult.timedOut || cmdResult.exitCode !== 0 || !verdict) {
+      await git.resetHardClean(targetRepoDir, ["reports/", "stryker.config.json"]);
+      appendLedgerEvent(runsDir, {
+        type: "cluster_outcome",
+        data: {
+          file: cluster.file,
+          batchHash: cluster.batchHash,
+          outcome: "INFRA_ERROR",
+          exitCode: cmdResult.exitCode,
+          timedOut: cmdResult.timedOut ?? false,
+        },
+      });
+      return { outcome: "INFRA_ERROR", killedKeys: [] };
+    }
+  }
+
+  if (verdict.status === "suspected_bug") {
+    await git.resetHardClean(targetRepoDir, ["reports/", "stryker.config.json"]);
+    appendLedgerEvent(runsDir, {
+      type: "cluster_outcome",
+      data: {
+        file: cluster.file,
+        batchHash: cluster.batchHash,
+        outcome: "SUSPECTED_BUG",
+        summary: verdict.summary,
+        bugLocation: verdict.bugLocation,
+      },
+    });
+    return { outcome: "SUSPECTED_BUG", killedKeys: [] };
+  }
+
+  if (verdict.status === "gave_up") {
+    await git.resetHardClean(targetRepoDir, ["reports/", "stryker.config.json"]);
+    for (const m of cluster.mutants) {
+      await recordSuspectedEquivalent(memoryStore, m.key, cluster.file, verdict.summary);
+    }
+    appendLedgerEvent(runsDir, {
+      type: "cluster_outcome",
+      data: {
+        file: cluster.file,
+        batchHash: cluster.batchHash,
+        outcome: "SUSPECTED_EQUIVALENT",
+        mutantKeys: cluster.mutants.map((m) => m.key),
+        summary: verdict.summary,
+      },
+    });
+    return { outcome: "SUSPECTED_EQUIVALENT", killedKeys: [] };
+  }
+
+  const guardResult = await runDiffGuardAndProof({
+    targetRepoDir,
+    runsDir,
+    targetFile: cluster.file,
+    targetMutants: cluster.mutants,
+    git,
+    runner,
+  });
+
+  if (!guardResult.ok) {
+    await git.resetHardClean(targetRepoDir, ["reports/", "stryker.config.json"]);
+    if (guardResult.reason === "empty diff") {
+      appendLedgerEvent(runsDir, {
+        type: "cluster_outcome",
+        data: {
+          file: cluster.file,
+          batchHash: cluster.batchHash,
+          outcome: "INFRA_ERROR",
+          reason: guardResult.reason,
+        },
+      });
+      return { outcome: "INFRA_ERROR", killedKeys: [] };
+    }
+    const isFailedProof = guardResult.reason?.includes("Stryker proof") ?? false;
+    if (isFailedProof) {
+      for (const m of cluster.mutants) {
+        await recordSuspectedEquivalent(
+          memoryStore,
+          m.key,
+          cluster.file,
+          guardResult.reason ?? "failed kill proof",
+        );
+      }
+    }
+    const outcome: ClusterOutcome = isFailedProof ? "SUSPECTED_EQUIVALENT" : "GUARD_REJECTED";
+    appendLedgerEvent(runsDir, {
+      type: isFailedProof ? "cluster_outcome" : "guard_rejected",
+      data: {
+        file: cluster.file,
+        batchHash: cluster.batchHash,
+        outcome,
+        reason: guardResult.reason,
+      },
+    });
+    return { outcome, killedKeys: [] };
+  }
+
+  await git.stageFiles(targetRepoDir, guardResult.changedTestFiles);
+  await git.commit(
+    targetRepoDir,
+    `test(mutant-shift): kill ${guardResult.killedKeys.length} mutant(s) in ${cluster.file}`,
+  );
+
+  appendLedgerEvent(runsDir, {
+    type: "cluster_outcome",
+    data: {
+      file: cluster.file,
+      batchHash: cluster.batchHash,
+      outcome: "KILLED",
+      killedKeys: guardResult.killedKeys,
+      testFiles: guardResult.changedTestFiles,
+    },
+  });
+
+  return { outcome: "KILLED", killedKeys: guardResult.killedKeys };
+}

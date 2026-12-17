@@ -1,0 +1,34 @@
+name: SonarQube Cloud Scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  sonar:
+    name: Build, Test & SonarQube Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.24.0"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:coverage
+
+      - uses: SonarSource/sonarqube-scan-action@v8
+        # If GPG keyserver access flakes in CI, uncomment:
+        # with:
+        #   skipSignatureVerification: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
