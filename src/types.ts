@@ -100,6 +100,8 @@ export interface LedgerEvent {
     | "pr_gate_failed"
     | "spend"
     | "rate_limit_backoff"
+    | "provider_fallback"
+    | "triage_fallback"
     | "shift_completed";
   readonly data: Record<string, unknown>;
 }
@@ -150,6 +152,7 @@ export interface TirionRunner {
     readonly cwd: string;
     readonly promptFileRelative: string;
     readonly timeoutMs: number;
+    readonly model?: string;
   }): Promise<CommandResult>;
 }
 

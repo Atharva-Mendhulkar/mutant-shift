@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { readLedgerEvents, withRateLimitBackoff } from "../src/ledger.js";
+import { parseCliArgs } from "../src/index.js";
 import { runMutantShift } from "../src/workflow.js";
 import type { Clock, GitClient, ProcessRunner } from "../src/types.js";
 import type { FileCoverageEntry } from "../src/types.js";
@@ -222,6 +223,130 @@ describe("workflow & backoff", () => {
     // The fact that cluster_outcome exists with KILLED means the wrapped payload was correctly handled
     expect(clusterEvent?.data.outcome).toBe("KILLED");
 
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("parseCliArgs parses --shift-hours, --cluster-delay-ms, --round-cooldown-ms with defaults", () => {
+    const singlePass = parseCliArgs(["--mode", "live"]);
+    expect(singlePass.shiftHours).toBeUndefined();
+    expect(singlePass.clusterDelayMs).toBe(0);
+    expect(singlePass.roundCooldownMs).toBe(0);
+
+    const timed = parseCliArgs(["--mode", "live", "--shift-hours", "6"]);
+    expect(timed.shiftHours).toBe(6);
+    expect(timed.clusterDelayMs).toBe(30_000);
+    expect(timed.roundCooldownMs).toBe(180_000);
+
+    const custom = parseCliArgs([
+      "--mode",
+      "live",
+      "--shift-hours",
+      "2",
+      "--cluster-delay-ms",
+      "1000",
+      "--round-cooldown-ms",
+      "5000",
+    ]);
+    expect(custom.shiftHours).toBe(2);
+    expect(custom.clusterDelayMs).toBe(1000);
+    expect(custom.roundCooldownMs).toBe(5000);
+  });
+
+  test("multi-pass shift-hours loop emits round_complete, skips resolved clusters, and never calls publishFilePr when killedTotal=0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-shift-"));
+    const repo = join(dir, "repo");
+    const runs = join(dir, "runs");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "reports", "mutation"), { recursive: true });
+    writeFileSync(join(repo, "src", "url.ts"), "export const a = 1;\n", "utf8");
+
+    let nowMs = 0;
+    const sleeps: number[] = [];
+    const clock: Clock = {
+      now: () => new Date(nowMs),
+      async sleep(ms) {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+    };
+
+    let ghCalls = 0;
+    let tirionCalls = 0;
+    const runner: ProcessRunner = {
+      async run(cmd, args) {
+        if (cmd === "gh") ghCalls += 1;
+        if (args.includes("stryker")) {
+          writeFileSync(
+            join(repo, "reports", "mutation", "mutation.json"),
+            JSON.stringify({
+              files: {
+                "src/url.ts": {
+                  mutants: [
+                    {
+                      mutatorName: "LogicalOperator",
+                      replacement: "a || b",
+                      status: "Survived",
+                      location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } },
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const git: GitClient = {
+      async headSha() { return "sha1"; },
+      async checkoutBranch() {},
+      async diffNameOnly() { return ["test/url.test.ts"]; },
+      async diffUnifiedZero() { return "+++ b/test/url.test.ts\n+expect(1).toBe(1);"; },
+      async stageFiles() {},
+      async commit() {},
+      async pushForceWithLease() {},
+      async resetHardClean() {},
+      async applyPatch() {},
+    };
+
+    process.env.TARGET_GITHUB_REPO = "org/ufo";
+    const res = await runMutantShift({
+      mode: "live",
+      targetRepoDir: repo,
+      runsDir: runs,
+      maxFiles: 1,
+      shiftHours: 0.001, // 3600 ms
+      clusterDelayMs: 500,
+      roundCooldownMs: 2000,
+      deps: {
+        runner,
+        git,
+        tirion: {
+          async run() {
+            tirionCalls += 1;
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ status: "suspected_bug", summary: "real bug" }),
+              stderr: "",
+            };
+          },
+        },
+        clock,
+      },
+    });
+    delete process.env.TARGET_GITHUB_REPO;
+
+    expect(res.status).toBe("succeeded");
+    // Round 1 resolved the cluster as SUSPECTED_BUG; Round 2 skipped it; Round 2 ended at 3600ms.
+    expect(tirionCalls).toBe(1);
+    expect(ghCalls).toBe(0);
+    const events = readLedgerEvents(runs);
+    const roundEvents = events.filter(
+      (e) => e.type === "heartbeat" && e.data.stage === "round_complete",
+    );
+    expect(roundEvents.length).toBeGreaterThanOrEqual(2);
+    expect(roundEvents[0].data.round).toBe(1);
     rmSync(dir, { recursive: true, force: true });
   });
 });

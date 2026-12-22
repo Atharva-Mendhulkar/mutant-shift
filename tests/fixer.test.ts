@@ -195,4 +195,71 @@ describe("fixer outcome taxonomy", () => {
     expect(parseTirionVerdict(join(dir, "missing.json"), "not json")).toBeUndefined();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  test("non-zero 429 retries with backoff then fails over to TIRION_FALLBACK_MODEL without memory poisoning", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-fixer-429-"));
+    const repo = join(dir, "repo");
+    const runs = join(dir, "runs");
+    mkdirSync(repo, { recursive: true });
+    const memoryStore = new FileMemoryStore(join(runs, "omega-memory.json"));
+    const cluster = makeCluster();
+    const sleeps: number[] = [];
+    const clock: Clock = {
+      now: () => new Date(10_000),
+      async sleep(ms) {
+        sleeps.push(ms);
+      },
+    };
+    const fallbackState = { stickyUntilMs: 0 };
+
+    const modelsCalled: Array<string | undefined> = [];
+    const tirion: TirionRunner = {
+      async run({ model }) {
+        modelsCalled.push(model);
+        if (model === "ollama:qwen3.5:9b") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ status: "suspected_bug", summary: "ok via fallback" }),
+            stderr: "",
+          };
+        }
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "Error: 429 free-models-per-day exceeded",
+        };
+      },
+    };
+
+    const res = await processCluster({
+      targetRepoDir: repo,
+      runsDir: runs,
+      cluster,
+      memoryStore,
+      git: makeGit(),
+      runner: noopRunner,
+      tirion,
+      clock,
+      fallbackModel: "ollama:qwen3.5:9b",
+      fallbackState,
+    });
+
+    expect(res.outcome).toBe("SUSPECTED_BUG");
+    expect(sleeps).toEqual([2000, 4000, 8000]);
+    expect(modelsCalled).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "ollama:qwen3.5:9b",
+    ]);
+    expect(fallbackState.activeModel).toBe("ollama:qwen3.5:9b");
+    expect(fallbackState.stickyUntilMs).toBe(Number.MAX_SAFE_INTEGER);
+    expect(await isSuspectedEquivalent(memoryStore, "deadbeefkey")).toBe(false);
+
+    const events = readLedgerEvents(runs);
+    expect(events.filter((e) => e.type === "rate_limit_backoff")).toHaveLength(3);
+    expect(events.some((e) => e.type === "provider_fallback")).toBe(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

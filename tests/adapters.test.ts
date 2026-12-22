@@ -163,6 +163,19 @@ describe("adapters", () => {
     expect(parsed.args).toContain("--build-base-model");
     expect(parsed.args).toContain("recursive/flint-v1.1:free");
 
+    // Verify provider:model override (e.g. ollama:qwen3.5:9b)
+    const resProvider = await mockTirion.run({
+      cwd: dir,
+      promptFileRelative: "prompt.md",
+      timeoutMs: 90_000,
+      model: "ollama:qwen3.5:9b",
+    });
+    const parsedProvider = JSON.parse(resProvider.stdout.trim()) as { args: string[] };
+    expect(parsedProvider.args).toContain("--build-provider-profile");
+    expect(parsedProvider.args).toContain("ollama");
+    expect(parsedProvider.args).toContain("--build-base-model");
+    expect(parsedProvider.args).toContain("qwen3.5:9b");
+
     delete process.env.TIRION_MODEL;
     delete process.env.AWS_PROFILE;
     delete process.env.SONAR_TOKEN;

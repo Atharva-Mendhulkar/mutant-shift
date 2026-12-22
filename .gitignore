@@ -5,3 +5,6 @@ coverage/
 .env
 reports/
 !runs/
+runs-stale-*/
+runs-stub-backup/
+runs-smoke-*/

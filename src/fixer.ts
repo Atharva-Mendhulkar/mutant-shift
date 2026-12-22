@@ -15,6 +15,41 @@ import type {
 } from "./types.js";
 
 const PROMPT_DIR_REL = ".mutant-shift-tmp";
+const RATE_LIMIT_RE = /429|rate.?limit|too many requests|quota|exhausted|credits|free-models-per-day/i;
+const DAILY_LIMIT_RE = /free-models-per-day|daily|quota|credits/i;
+
+export interface FallbackState {
+  activeModel?: string;
+  stickyUntilMs: number;
+}
+
+export function isRateLimitOutput(stdout: string, stderr: string): boolean {
+  return RATE_LIMIT_RE.test(`${stdout}\n${stderr}`);
+}
+
+export async function isClusterResolved(
+  memoryStore: FileMemoryStore,
+  batchHash: string,
+): Promise<boolean> {
+  const records = await memoryStore.list("global");
+  return records.some((r) => r.tags?.includes(`cluster:${batchHash}`));
+}
+
+export async function recordResolvedCluster(
+  memoryStore: FileMemoryStore,
+  batchHash: string,
+  file: string,
+  outcome: ClusterOutcome,
+): Promise<void> {
+  await memoryStore.put({
+    scope: "global",
+    kind: "semantic",
+    content: `Resolved cluster ${batchHash} in ${file}: ${outcome}`,
+    tags: ["RESOLVED_CLUSTER", file, `cluster:${batchHash}`],
+    importance: 0.7,
+    metadata: { batchHash, file, outcome },
+  });
+}
 
 export function parseTirionVerdict(verdictPath: string, stdout: string): TirionVerdict | undefined {
   let raw = "";
@@ -170,6 +205,8 @@ export async function processCluster(options: {
   readonly clock: Clock;
   readonly offlinePatchPath?: string;
   readonly timeoutMs?: number;
+  readonly fallbackModel?: string;
+  readonly fallbackState?: FallbackState;
 }): Promise<{ readonly outcome: ClusterOutcome; readonly killedKeys: readonly string[] }> {
   const { targetRepoDir, runsDir, cluster, memoryStore, git, runner, tirion, clock } = options;
 
@@ -191,16 +228,64 @@ export async function processCluster(options: {
 
     const envTimeout = Number(process.env.TIRION_TIMEOUT_MS);
     const defaultTimeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
-    const cmdResult = await withRateLimitBackoff(
-      () =>
-        tirion.run({
+    const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    const fallbackModel = options.fallbackModel ?? (process.env.TIRION_FALLBACK_MODEL || undefined);
+    const state = options.fallbackState;
+    const activeModel =
+      state && state.activeModel && clock.now().getTime() < state.stickyUntilMs
+        ? state.activeModel
+        : undefined;
+
+    let cmdResult;
+    try {
+      cmdResult = await withRateLimitBackoff(
+        async () => {
+          const res = await tirion.run({
+            cwd: targetRepoDir,
+            promptFileRelative: promptRel,
+            timeoutMs,
+            model: activeModel,
+          });
+          if (res.exitCode !== 0 && isRateLimitOutput(res.stdout, res.stderr)) {
+            throw new Error(`HTTP 429 rate limit: ${(res.stderr || res.stdout).slice(0, 300)}`);
+          }
+          return res;
+        },
+        runsDir,
+        clock,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (fallbackModel && activeModel !== fallbackModel) {
+        const isDaily = DAILY_LIMIT_RE.test(msg);
+        const stickyUntilMs = isDaily
+          ? Number.MAX_SAFE_INTEGER
+          : clock.now().getTime() + 30 * 60_000;
+        if (state) {
+          state.activeModel = fallbackModel;
+          state.stickyUntilMs = stickyUntilMs;
+        }
+        appendLedgerEvent(runsDir, {
+          type: "provider_fallback",
+          data: {
+            file: cluster.file,
+            batchHash: cluster.batchHash,
+            fromModel: activeModel ?? "primary",
+            toModel: fallbackModel,
+            reason: msg,
+            stickyMode: isDaily ? "shift" : "30m",
+          },
+        });
+        cmdResult = await tirion.run({
           cwd: targetRepoDir,
           promptFileRelative: promptRel,
-          timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
-        }),
-      runsDir,
-      clock,
-    );
+          timeoutMs,
+          model: fallbackModel,
+        });
+      } else {
+        cmdResult = { exitCode: 1, stdout: "", stderr: msg, timedOut: false };
+      }
+    }
 
     verdict = parseTirionVerdict(join(targetRepoDir, verdictRel), cmdResult.stdout);
     cleanupTempDir(targetRepoDir);
@@ -223,6 +308,7 @@ export async function processCluster(options: {
 
   if (verdict.status === "suspected_bug") {
     await git.resetHardClean(targetRepoDir, ["reports/", "stryker.config.json"]);
+    await recordResolvedCluster(memoryStore, cluster.batchHash, cluster.file, "SUSPECTED_BUG");
     appendLedgerEvent(runsDir, {
       type: "cluster_outcome",
       data: {
@@ -241,6 +327,12 @@ export async function processCluster(options: {
     for (const m of cluster.mutants) {
       await recordSuspectedEquivalent(memoryStore, m.key, cluster.file, verdict.summary);
     }
+    await recordResolvedCluster(
+      memoryStore,
+      cluster.batchHash,
+      cluster.file,
+      "SUSPECTED_EQUIVALENT",
+    );
     appendLedgerEvent(runsDir, {
       type: "cluster_outcome",
       data: {
@@ -306,6 +398,7 @@ export async function processCluster(options: {
     targetRepoDir,
     `test(mutant-shift): kill ${guardResult.killedKeys.length} mutant(s) in ${cluster.file}`,
   );
+  await recordResolvedCluster(memoryStore, cluster.batchHash, cluster.file, "KILLED");
 
   appendLedgerEvent(runsDir, {
     type: "cluster_outcome",

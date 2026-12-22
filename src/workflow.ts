@@ -19,7 +19,7 @@ import {
   createSonarClient,
   systemClock,
 } from "./adapters.js";
-import { isSuspectedEquivalent, processCluster } from "./fixer.js";
+import { isClusterResolved, isSuspectedEquivalent, processCluster, type FallbackState } from "./fixer.js";
 import { publishFilePr } from "./gatekeeper.js";
 import { appendLedgerEvent } from "./ledger.js";
 import { fileSlug, runStrykerForFile } from "./mutator.js";
@@ -36,6 +36,9 @@ export interface ShiftOptions {
   readonly maxFiles?: number;
   readonly targetFile?: string;
   readonly offlinePatchPath?: string;
+  readonly shiftHours?: number;
+  readonly clusterDelayMs?: number;
+  readonly roundCooldownMs?: number;
   readonly deps?: {
     readonly runner?: ProcessRunner;
     readonly git?: GitClient;
@@ -92,65 +95,117 @@ export async function runMutantShift(options: ShiftOptions): Promise<{
       };
       const queue = raw.queue ?? raw.content?.queue ?? [];
       const summaries: Array<{ [key: string]: JsonValue }> = [];
+      const shiftStartMs = clock.now().getTime();
+      const shiftEndMs =
+        options.shiftHours !== undefined && options.shiftHours > 0
+          ? shiftStartMs + options.shiftHours * 3_600_000
+          : undefined;
+      const clusterDelayMs = options.clusterDelayMs ?? (shiftEndMs !== undefined ? 30_000 : 0);
+      const roundCooldownMs = options.roundCooldownMs ?? (shiftEndMs !== undefined ? 180_000 : 0);
+      const fallbackState: FallbackState = { stickyUntilMs: 0 };
 
-      for (const item of queue) {
-        appendLedgerEvent(runsDir, { type: "heartbeat", data: { stage: "file_start", file: item.file } });
-        const branch = `mutant-shift/${fileSlug(item.file)}`;
-        await git.checkoutBranch(targetRepoDir, branch);
+      let round = 0;
+      while (true) {
+        round += 1;
+        let roundKilledTotal = 0;
 
-        const baseline = await runStrykerForFile(targetRepoDir, runsDir, item.file, runner);
-        const eligible: typeof baseline.survived[number][] = [];
-        for (const m of baseline.survived) {
-          if (!(await isSuspectedEquivalent(memoryStore, m.key))) {
-            eligible.push(m);
+        for (const item of queue) {
+          if (shiftEndMs !== undefined && clock.now().getTime() >= shiftEndMs) break;
+
+          appendLedgerEvent(runsDir, { type: "heartbeat", data: { stage: "file_start", file: item.file } });
+          const branch = `mutant-shift/${fileSlug(item.file)}`;
+          await git.checkoutBranch(targetRepoDir, branch);
+
+          const baseline = await runStrykerForFile(targetRepoDir, runsDir, item.file, runner);
+          const eligible: typeof baseline.survived[number][] = [];
+          for (const m of baseline.survived) {
+            if (!(await isSuspectedEquivalent(memoryStore, m.key))) {
+              eligible.push(m);
+            }
           }
+
+          const clusters = await triageClusters({
+            file: item.file,
+            mutants: eligible,
+            offlineDrill: options.mode === "offline-drill",
+            model: process.env.OMEGA_MODEL,
+            runsDir,
+          });
+
+          let killedTotal = 0;
+          const targets = options.mode === "offline-drill" ? clusters.slice(0, 1) : clusters;
+          for (const cluster of targets) {
+            if (shiftEndMs !== undefined && clock.now().getTime() >= shiftEndMs) break;
+            if (await isClusterResolved(memoryStore, cluster.batchHash)) {
+              continue;
+            }
+            const res = await processCluster({
+              targetRepoDir,
+              runsDir,
+              cluster,
+              memoryStore,
+              git,
+              runner,
+              tirion,
+              clock,
+              offlinePatchPath: options.offlinePatchPath,
+              fallbackState,
+            });
+            killedTotal += res.killedKeys.length;
+            if (clusterDelayMs > 0) {
+              await clock.sleep(clusterDelayMs);
+            }
+          }
+
+          roundKilledTotal += killedTotal;
+          if (options.mode === "live" && killedTotal > 0 && githubRepo) {
+            const after = await runStrykerForFile(targetRepoDir, runsDir, item.file, runner);
+            await publishFilePr({
+              targetRepoDir,
+              runsDir,
+              file: item.file,
+              branch,
+              githubRepo,
+              sonarProjectKey,
+              baselineScore: baseline.mutationScore,
+              afterScore: after.mutationScore,
+              killedCount: killedTotal,
+              git,
+              runner,
+              sonar,
+              clock,
+            });
+          }
+
+          summaries.push({ file: item.file, killedTotal, baselineScore: baseline.mutationScore });
         }
 
-        const clusters = await triageClusters({
-          file: item.file,
-          mutants: eligible,
-          offlineDrill: options.mode === "offline-drill",
-          model: process.env.OMEGA_MODEL,
+        if (shiftEndMs === undefined) break;
+
+        const nowMs = clock.now().getTime();
+        const elapsedMs = nowMs - shiftStartMs;
+        const remainingMs = Math.max(0, shiftEndMs - nowMs);
+        appendLedgerEvent(runsDir, {
+          type: "heartbeat",
+          data: {
+            stage: "round_complete",
+            round,
+            elapsedMs,
+            remainingMs,
+            killedTotal: roundKilledTotal,
+            activeModel:
+              fallbackState.activeModel && nowMs < fallbackState.stickyUntilMs
+                ? fallbackState.activeModel
+                : process.env.TIRION_MODEL || "primary",
+          },
         });
 
-        let killedTotal = 0;
-        const targets = options.mode === "offline-drill" ? clusters.slice(0, 1) : clusters;
-        for (const cluster of targets) {
-          const res = await processCluster({
-            targetRepoDir,
-            runsDir,
-            cluster,
-            memoryStore,
-            git,
-            runner,
-            tirion,
-            clock,
-            offlinePatchPath: options.offlinePatchPath,
-          });
-          killedTotal += res.killedKeys.length;
+        if (remainingMs <= 0) break;
+        if (roundCooldownMs > 0) {
+          await clock.sleep(Math.min(roundCooldownMs, remainingMs));
         }
-
-        if (options.mode === "live" && killedTotal > 0 && githubRepo) {
-          const after = await runStrykerForFile(targetRepoDir, runsDir, item.file, runner);
-          await publishFilePr({
-            targetRepoDir,
-            runsDir,
-            file: item.file,
-            branch,
-            githubRepo,
-            sonarProjectKey,
-            baselineScore: baseline.mutationScore,
-            afterScore: after.mutationScore,
-            killedCount: killedTotal,
-            git,
-            runner,
-            sonar,
-            clock,
-          });
-        }
-
-        summaries.push({ file: item.file, killedTotal, baselineScore: baseline.mutationScore });
       }
+
       return summaries;
     },
   });

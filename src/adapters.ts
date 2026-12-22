@@ -209,7 +209,7 @@ export function createOmegaTirionRunner(
   ]);
 
   return {
-    async run({ cwd, promptFileRelative, timeoutMs }) {
+    async run({ cwd, promptFileRelative, timeoutMs, model }) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -231,9 +231,15 @@ export function createOmegaTirionRunner(
       const internalTimeoutMs = timeoutMs > 60_000 ? timeoutMs - 30_000 : timeoutMs;
       const timeoutSeconds = Math.max(1, Math.floor(internalTimeoutMs / 1000));
       const permissionMode = process.env.TIRION_PERMISSION_MODE ?? "allow-and-record";
-      const modelArgs = process.env.TIRION_MODEL
-        ? ["--build-base-model", process.env.TIRION_MODEL]
-        : [];
+      const selectedModel = model ?? (process.env.TIRION_MODEL || undefined);
+      const providerPrefixMatch = selectedModel
+        ? /^(ollama|omlx|openrouter|bedrock|lmstudio|vllm|llamacpp):(.+)$/.exec(selectedModel)
+        : null;
+      const modelArgs = providerPrefixMatch
+        ? ["--build-provider-profile", providerPrefixMatch[1], "--build-base-model", providerPrefixMatch[2]]
+        : selectedModel
+          ? ["--build-base-model", selectedModel]
+          : [];
       // TIRION_TIMEOUT_MS is respected via the timeoutMs parameter passed from processCluster;
       // the Math.floor((timeoutMs - 30_000) / 1000) conversion to seconds for --timeout is preserved.
 

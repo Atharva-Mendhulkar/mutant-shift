@@ -52,4 +52,39 @@ describe("triage", () => {
     expect(fallback).toHaveLength(1);
     expect(fallback[0].mutants).toHaveLength(3);
   });
+
+  test("triageClusters logs triage_fallback and falls back deterministically on LLM 429 error", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { readLedgerEvents } = await import("../src/ledger.js");
+
+    const runsDir = mkdtempSync(join(tmpdir(), "ms-triage-429-"));
+    const mutants = [
+      { ...makeMutant(30), lane: "tier3_nocoverage" as const },
+      { ...makeMutant(10), lane: "tier1_priority" as const },
+      { ...makeMutant(20), lane: "tier2_other_survived" as const },
+    ];
+
+    const clusters = await triageClusters({
+      file: "src/url.ts",
+      mutants,
+      offlineDrill: false,
+      model: "openrouter:recursive/flint-v1.1:free",
+      runsDir,
+      runtimeRunner: async () => {
+        throw new Error("HTTP 429 Too Many Requests");
+      },
+    });
+
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].mutants.map((m) => m.lane)).toEqual([
+      "tier1_priority",
+      "tier2_other_survived",
+      "tier3_nocoverage",
+    ]);
+    const events = readLedgerEvents(runsDir);
+    expect(events.some((e) => e.type === "triage_fallback")).toBe(true);
+    rmSync(runsDir, { recursive: true, force: true });
+  });
 });

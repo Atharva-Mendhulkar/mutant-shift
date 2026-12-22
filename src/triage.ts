@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { OmegaRuntime } from "@future-agi/omega-core";
-import type { MutantCluster, MutantRecord } from "./types.js";
+import { appendLedgerEvent } from "./ledger.js";
+import type { MutantCluster, MutantLane, MutantRecord } from "./types.js";
+
+const LANE_ORDER: Record<MutantLane, number> = {
+  tier1_priority: 0,
+  tier2_other_survived: 1,
+  tier3_nocoverage: 2,
+};
 
 function computeBatchHash(mutants: readonly MutantRecord[]): string {
   const keys = mutants.map((m) => m.key).join("|");
@@ -12,9 +19,10 @@ export function deterministicClusters(
   mutants: readonly MutantRecord[],
   clusterSize = 3,
 ): MutantCluster[] {
+  const ordered = [...mutants].sort((a, b) => LANE_ORDER[a.lane] - LANE_ORDER[b.lane]);
   const clusters: MutantCluster[] = [];
-  for (let i = 0; i < mutants.length; i += clusterSize) {
-    const slice = mutants.slice(i, i + clusterSize);
+  for (let i = 0; i < ordered.length; i += clusterSize) {
+    const slice = ordered.slice(i, i + clusterSize);
     const batchHash = computeBatchHash(slice);
     const lines = slice
       .map(
@@ -65,6 +73,8 @@ export async function triageClusters(options: {
   readonly mutants: readonly MutantRecord[];
   readonly offlineDrill: boolean;
   readonly model?: string;
+  readonly runsDir?: string;
+  readonly runtimeRunner?: (model: string, prompt: string) => Promise<unknown>;
 }): Promise<readonly MutantCluster[]> {
   if (options.mutants.length === 0) return [];
   if (options.offlineDrill || !options.model) {
@@ -72,27 +82,37 @@ export async function triageClusters(options: {
   }
 
   try {
-    const runtime = new OmegaRuntime();
     const mutantSummary = options.mutants
       .slice(0, 20)
       .map((m) => `${m.startLine}:${m.startCol} ${m.mutatorName} -> ${m.replacement}`)
       .join("\n");
+    const prompt = `File: ${options.file}\nMutants (0-indexed):\n${mutantSummary}`;
 
-    const result = await runtime.run(
-      {
-        id: "mutant-triage",
-        name: "Mutant Triage Agent",
-        model: options.model,
-        instructions:
-          "Group surviving mutants by function/line proximity (2-4 per cluster) and write a concise 1-paragraph test brief per cluster. Return JSON array: [{indices: number[], brief: string}].",
-      },
-      {
-        input: `File: ${options.file}\nMutants (0-indexed):\n${mutantSummary}`,
-      },
-    );
+    const result = options.runtimeRunner
+      ? await options.runtimeRunner(options.model, prompt)
+      : await new OmegaRuntime().run(
+          {
+            id: "mutant-triage",
+            name: "Mutant Triage Agent",
+            model: options.model,
+            instructions:
+              "Group surviving mutants by function/line proximity (2-4 per cluster) and write a concise 1-paragraph test brief per cluster. Return JSON array: [{indices: number[], brief: string}].",
+          },
+          { input: prompt },
+        );
 
     return parseTriageResponse(JSON.stringify(result), options.file, options.mutants);
-  } catch {
+  } catch (err) {
+    if (options.runsDir) {
+      appendLedgerEvent(options.runsDir, {
+        type: "triage_fallback",
+        data: {
+          file: options.file,
+          model: options.model,
+          reason: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
     return deterministicClusters(options.file, options.mutants, 3);
   }
 }

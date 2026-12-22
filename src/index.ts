@@ -20,6 +20,20 @@ export function parseCliArgs(args: readonly string[]): ShiftOptions {
   const targetFile = readArg(args, "--file");
   const offlinePatchPath =
     mode === "offline-drill" ? resolve("fixtures", "ufo-url-patch.diff") : undefined;
+  const shiftHoursRaw = readArg(args, "--shift-hours");
+  const shiftHours = shiftHoursRaw ? Number.parseFloat(shiftHoursRaw) : undefined;
+  const clusterDelayRaw = readArg(args, "--cluster-delay-ms");
+  const clusterDelayMs = clusterDelayRaw
+    ? Number.parseInt(clusterDelayRaw, 10)
+    : shiftHours !== undefined
+      ? 30_000
+      : 0;
+  const roundCooldownRaw = readArg(args, "--round-cooldown-ms");
+  const roundCooldownMs = roundCooldownRaw
+    ? Number.parseInt(roundCooldownRaw, 10)
+    : shiftHours !== undefined
+      ? 180_000
+      : 0;
 
   return {
     mode,
@@ -28,6 +42,9 @@ export function parseCliArgs(args: readonly string[]): ShiftOptions {
     maxFiles,
     targetFile,
     offlinePatchPath,
+    shiftHours,
+    clusterDelayMs,
+    roundCooldownMs,
   };
 }
 
