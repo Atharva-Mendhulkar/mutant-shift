@@ -1,0 +1,7 @@
+(node:90193) [OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT] Warning: tool calls re-run on resume: no durable tool journal. Set up a tool journal, or move effects after the last workflowInterrupt() call; see https://docs.futureagi.com/docs/omega/orchestration/workflows-execution#pause-inside-a-tool-step
+(Use `node --trace-warnings ...` to show where the warning was created)
+{
+  "status": "succeeded",
+  "mdPath": "/Users/atharvamendhulkar/Desktop/night/mutant-shift/runs/morning-report.md",
+  "htmlPath": "/Users/atharvamendhulkar/Desktop/night/mutant-shift/runs/morning-report.html"
+}

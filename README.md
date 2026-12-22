@@ -1,6 +1,26 @@
 # Mutant Shift
 
-Overnight mutation-testing agent crew built on **Omega** (`@future-agi/omega-core`, `@future-agi/omega-sdk`, `@future-agi/omega-memory`), **StrykerJS**, **SonarQube Cloud**, and headless **Tirion**.
+Overnight mutation-testing agent crew built on **Omega** (`@future-agi/omega-core`, `@future-agi/omega-sdk`, `@future-agi/omega-memory`), **StrykerJS**, **SonarQube Cloud**, **Tirion** (with automatic local **Ollama** failover), and **GitHub CLI**.
+
+## 6-Hour Unattended Shift Results (`$0.0000` Spend)
+
+- **Window:** `2026-12-22 10:49:37 IST` → `16:50:28 IST` (`21,651.1 s` / `6h 00m 51s`, `67` ledger events in [`runs/shift-log.jsonl`](runs/shift-log.jsonl))
+- **Total API Spend:** **`$0.0000`** (OpenRouter `:free` primary → automatic `provider_fallback` to local `ollama:qwen3.5:9b` on daily 429 exhaustion)
+- **Verified Pull Requests on `Atharva-Mendhulkar/ufo` (SonarQube Quality Gate `OK`, promoted from Draft):**
+  - **PR #1 (`src/query.ts`):** `85.9%` → **`96.15%`** mutation score (`+7` mutants killed, `3/3` clusters) — https://github.com/Atharva-Mendhulkar/ufo/pull/1
+  - **PR #2 (`src/parse.ts`):** `86.0%` → **`88.67%`** mutation score (`+2` mutants killed, **MERGED**) — https://github.com/Atharva-Mendhulkar/ufo/pull/2
+- **6-Hour Shift Summary ([`runs/morning-report.md`](runs/morning-report.md)):** `6` files scouted, `1` crash recovery reconciled, `4` `rate_limit_backoff` retries, `1` sticky `provider_fallback` (`ollama:qwen3.5:9b`), `5` `GUARD_REJECTED` anti-cheat diffs caught (`zero expect(`, `.mutant-shift-tmp/` leak).
+- **SonarQube Cloud Dashboard (`mutant-shift`):** https://sonarcloud.io/project/overview?id=Atharva-Mendhulkar_mutant-shift
+
+## Judge Local Pull-the-Plug Drill (Zero LLM/Sonar/GitHub Tokens)
+
+> **Note:** Strictly for local kill-and-resume verification using live Omega `FileWorkflowRunStore` checkpointing, crash reconciliation, and StrykerJS against `unjs/ufo` pinned at `f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6` with `fixtures/ufo-url-patch.diff`.
+
+```bash
+npm run demo:crash-test -- --target ../night-shift-benchmark/ufo-fork
+```
+
+Press `Ctrl+C` or `kill -9` mid-run, then re-run the same command to observe `src/reconciler.ts` + Omega `FileWorkflowRunStore` recovery.
 
 ## Architecture
 
