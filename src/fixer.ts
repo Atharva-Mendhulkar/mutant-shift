@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { FileMemoryStore } from "@future-agi/omega-memory";
 import { runDiffGuardAndProof } from "./guard.js";
-import { appendLedgerEvent, withRateLimitBackoff } from "./ledger.js";
+import { appendLedgerEvent, recordSpendEvent, withRateLimitBackoff } from "./ledger.js";
 import type {
   Clock,
   ClusterOutcome,
+  FixerBackend,
+  FixerUsage,
   GitClient,
   MutantCluster,
   MutantRecord,
@@ -201,16 +203,26 @@ export async function processCluster(options: {
   readonly memoryStore: FileMemoryStore;
   readonly git: GitClient;
   readonly runner: ProcessRunner;
-  readonly tirion: TirionRunner;
+  readonly tirion?: TirionRunner;
+  readonly backend?: FixerBackend;
   readonly clock: Clock;
   readonly offlinePatchPath?: string;
   readonly timeoutMs?: number;
+  readonly model?: string;
   readonly fallbackModel?: string;
   readonly fallbackState?: FallbackState;
-}): Promise<{ readonly outcome: ClusterOutcome; readonly killedKeys: readonly string[] }> {
-  const { targetRepoDir, runsDir, cluster, memoryStore, git, runner, tirion, clock } = options;
+}): Promise<{
+  readonly outcome: ClusterOutcome;
+  readonly killedKeys: readonly string[];
+  readonly usage?: FixerUsage;
+  readonly rateLimitExhausted?: boolean;
+}> {
+  const { targetRepoDir, runsDir, cluster, memoryStore, git, runner, tirion, backend, clock } =
+    options;
 
   let verdict: TirionVerdict | undefined;
+  let usage: FixerUsage | undefined;
+  let rateLimitExhausted = false;
 
   if (options.offlinePatchPath) {
     await git.applyPatch(targetRepoDir, options.offlinePatchPath);
@@ -220,11 +232,9 @@ export async function processCluster(options: {
     mkdirSync(tmpDir, { recursive: true });
     const promptRel = `${PROMPT_DIR_REL}/prompt-${cluster.batchHash}.md`;
     const verdictRel = `${PROMPT_DIR_REL}/verdict-${cluster.batchHash}.json`;
-    writeFileSync(
-      join(targetRepoDir, promptRel),
-      buildTirionPrompt(cluster, verdictRel, targetRepoDir),
-      "utf8",
-    );
+    const targetTestFile = determineTargetTestFile(cluster, targetRepoDir);
+    const promptText = buildTirionPrompt(cluster, verdictRel, targetRepoDir);
+    writeFileSync(join(targetRepoDir, promptRel), promptText, "utf8");
 
     const envTimeout = Number(process.env.TIRION_TIMEOUT_MS);
     const defaultTimeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
@@ -234,18 +244,44 @@ export async function processCluster(options: {
     const activeModel =
       state && state.activeModel && clock.now().getTime() < state.stickyUntilMs
         ? state.activeModel
-        : undefined;
+        : options.model;
 
-    let cmdResult;
+    const invokeFixer = async (modelOverride?: string) => {
+      if (backend) {
+        return backend.run({
+          cwd: targetRepoDir,
+          targetFile: cluster.file,
+          targetTestFile,
+          prompt: promptText,
+          promptFileRelative: promptRel,
+          verdictFileRelative: verdictRel,
+          timeoutMs,
+          model: modelOverride,
+        });
+      }
+      if (!tirion) {
+        throw new Error("Either backend or tirion must be provided to processCluster");
+      }
+      return tirion.run({
+        cwd: targetRepoDir,
+        promptFileRelative: promptRel,
+        timeoutMs,
+        model: modelOverride,
+      });
+    };
+
+    let cmdResult: {
+      readonly exitCode: number;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly timedOut?: boolean;
+      readonly verdict?: TirionVerdict;
+      readonly usage?: FixerUsage;
+    };
     try {
       cmdResult = await withRateLimitBackoff(
         async () => {
-          const res = await tirion.run({
-            cwd: targetRepoDir,
-            promptFileRelative: promptRel,
-            timeoutMs,
-            model: activeModel,
-          });
+          const res = await invokeFixer(activeModel);
           if (res.exitCode !== 0 && isRateLimitOutput(res.stdout, res.stderr)) {
             throw new Error(`HTTP 429 rate limit: ${(res.stderr || res.stdout).slice(0, 300)}`);
           }
@@ -276,18 +312,31 @@ export async function processCluster(options: {
             stickyMode: isDaily ? "shift" : "30m",
           },
         });
-        cmdResult = await tirion.run({
-          cwd: targetRepoDir,
-          promptFileRelative: promptRel,
-          timeoutMs,
-          model: fallbackModel,
-        });
+        cmdResult = await invokeFixer(fallbackModel);
+        if (cmdResult.exitCode !== 0 && isRateLimitOutput(cmdResult.stdout, cmdResult.stderr)) {
+          rateLimitExhausted = true;
+        }
       } else {
+        rateLimitExhausted = isRateLimitOutput("", msg);
         cmdResult = { exitCode: 1, stdout: "", stderr: msg, timedOut: false };
       }
     }
 
-    verdict = parseTirionVerdict(join(targetRepoDir, verdictRel), cmdResult.stdout);
+    usage = cmdResult.usage;
+    if (usage) {
+      recordSpendEvent(runsDir, {
+        provider: usage.backend,
+        model: usage.model ?? activeModel ?? "unknown",
+        usd: usage.estimatedCostUsd,
+        stage: "fixer",
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: usage.estimatedCostUsd,
+        backend: usage.backend,
+      });
+    }
+
+    verdict = cmdResult.verdict ?? parseTirionVerdict(join(targetRepoDir, verdictRel), cmdResult.stdout);
     cleanupTempDir(targetRepoDir);
 
     if (cmdResult.timedOut || cmdResult.exitCode !== 0 || !verdict) {
@@ -302,7 +351,7 @@ export async function processCluster(options: {
           timedOut: cmdResult.timedOut ?? false,
         },
       });
-      return { outcome: "INFRA_ERROR", killedKeys: [] };
+      return { outcome: "INFRA_ERROR", killedKeys: [], usage, rateLimitExhausted };
     }
   }
 
@@ -319,7 +368,7 @@ export async function processCluster(options: {
         bugLocation: verdict.bugLocation,
       },
     });
-    return { outcome: "SUSPECTED_BUG", killedKeys: [] };
+    return { outcome: "SUSPECTED_BUG", killedKeys: [], usage };
   }
 
   if (verdict.status === "gave_up") {
@@ -343,7 +392,7 @@ export async function processCluster(options: {
         summary: verdict.summary,
       },
     });
-    return { outcome: "SUSPECTED_EQUIVALENT", killedKeys: [] };
+    return { outcome: "SUSPECTED_EQUIVALENT", killedKeys: [], usage };
   }
 
   const guardResult = await runDiffGuardAndProof({
@@ -367,7 +416,7 @@ export async function processCluster(options: {
           reason: guardResult.reason,
         },
       });
-      return { outcome: "INFRA_ERROR", killedKeys: [] };
+      return { outcome: "INFRA_ERROR", killedKeys: [], usage };
     }
     const isFailedProof = guardResult.reason?.includes("Stryker proof") ?? false;
     if (isFailedProof) {
@@ -390,7 +439,7 @@ export async function processCluster(options: {
         reason: guardResult.reason,
       },
     });
-    return { outcome, killedKeys: [] };
+    return { outcome, killedKeys: [], usage };
   }
 
   await git.stageFiles(targetRepoDir, guardResult.changedTestFiles);
@@ -411,5 +460,5 @@ export async function processCluster(options: {
     },
   });
 
-  return { outcome: "KILLED", killedKeys: guardResult.killedKeys };
+  return { outcome: "KILLED", killedKeys: guardResult.killedKeys, usage };
 }

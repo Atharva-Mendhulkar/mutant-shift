@@ -9,6 +9,12 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly lab
   { pattern: /toMatchInlineSnapshot\s*\(/, label: "toMatchInlineSnapshot" },
 ];
 
+const NETWORK_INJECTION_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly label: string }> = [
+  { pattern: /\bchild_process\b/, label: "child_process" },
+  { pattern: /\bfetch\s*\(/, label: "fetch(" },
+  { pattern: /\bhttp\.request\b/, label: "http.request" },
+];
+
 const WEAK_ONLY_MATCHER_RE = /\.(toBeDefined|toBeTruthy|not\.toBeNull)\s*\(/;
 const STRONG_EXPECT_RE = /\bexpect\s*\(/;
 
@@ -27,6 +33,7 @@ export function isTestFilePath(filePath: string): boolean {
 export function validateDiffText(
   changedFiles: readonly string[],
   unifiedZeroDiff: string,
+  existingTestContent?: string,
 ): GuardCheckResult {
   const relevantFiles = changedFiles.filter((file) => !isTempArtifactPath(file));
   if (relevantFiles.length === 0) {
@@ -51,6 +58,11 @@ export function validateDiffText(
   const joined = addedLines.join("\n");
   for (const rule of FORBIDDEN_PATTERNS) {
     if (rule.pattern.test(joined)) {
+      return { ok: false, reason: `forbidden pattern: ${rule.label}`, changedTestFiles: [] };
+    }
+  }
+  for (const rule of NETWORK_INJECTION_PATTERNS) {
+    if (rule.pattern.test(joined) && !(existingTestContent && rule.pattern.test(existingTestContent))) {
       return { ok: false, reason: `forbidden pattern: ${rule.label}`, changedTestFiles: [] };
     }
   }

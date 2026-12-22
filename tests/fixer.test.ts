@@ -262,4 +262,50 @@ describe("fixer outcome taxonomy", () => {
     expect(events.some((e) => e.type === "provider_fallback")).toBe(true);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  test("processCluster supports FixerBackend and records spend usage in ledger", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-fixer-backend-"));
+    const repo = join(dir, "repo");
+    const runs = join(dir, "runs");
+    mkdirSync(repo, { recursive: true });
+    const memoryStore = new FileMemoryStore(join(runs, "omega-memory.json"));
+    const cluster = makeCluster();
+
+    const res = await processCluster({
+      targetRepoDir: repo,
+      runsDir: runs,
+      cluster,
+      memoryStore,
+      git: makeGit(),
+      runner: noopRunner,
+      backend: {
+        name: "openai-compat",
+        async run() {
+          return {
+            exitCode: 0,
+            stdout: "",
+            stderr: "",
+            verdict: { status: "suspected_bug", summary: "bug via backend" },
+            usage: {
+              inputTokens: 120,
+              outputTokens: 40,
+              estimatedCostUsd: 0.0025,
+              model: "gpt-4o-mini",
+              backend: "openai-compat",
+            },
+          };
+        },
+      },
+      clock: fakeClock,
+    });
+
+    expect(res.outcome).toBe("SUSPECTED_BUG");
+    expect(res.usage?.estimatedCostUsd).toBe(0.0025);
+    const events = readLedgerEvents(runs);
+    const spend = events.find((e) => e.type === "spend");
+    expect(spend?.data.inputTokens).toBe(120);
+    expect(spend?.data.outputTokens).toBe(40);
+    expect(spend?.data.backend).toBe("openai-compat");
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

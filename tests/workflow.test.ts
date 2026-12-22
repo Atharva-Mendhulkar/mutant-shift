@@ -349,4 +349,103 @@ describe("workflow & backoff", () => {
     expect(roundEvents[0].data.round).toBe(1);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  test("repeat: false stops early, openPr: false skips PRs/branch checkout, and maxCostUsd/maxTokens stops cluster loop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-shift-m3-"));
+    const repo = join(dir, "repo");
+    const runs = join(dir, "runs");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "reports", "mutation"), { recursive: true });
+    writeFileSync(join(repo, "src", "url.ts"), "export const a = 1;\n", "utf8");
+
+    let checkoutCalls = 0;
+    let ghCalls = 0;
+    let backendCalls = 0;
+    const runner: ProcessRunner = {
+      async run(cmd, args) {
+        if (cmd === "gh") ghCalls += 1;
+        if (args.includes("stryker")) {
+          writeFileSync(
+            join(repo, "reports", "mutation", "mutation.json"),
+            JSON.stringify({
+              files: {
+                "src/url.ts": {
+                  mutants: [
+                    {
+                      mutatorName: "LogicalOperator",
+                      replacement: "a || b",
+                      status: "Survived",
+                      location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } },
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const git: GitClient = {
+      async headSha() { return "sha1"; },
+      async checkoutBranch() { checkoutCalls += 1; },
+      async diffNameOnly() { return ["test/url.test.ts"]; },
+      async diffUnifiedZero() { return "+++ b/test/url.test.ts\n+expect(1).toBe(1);"; },
+      async stageFiles() {},
+      async commit() {},
+      async pushForceWithLease() {},
+      async resetHardClean() {},
+      async applyPatch() {},
+    };
+
+    process.env.TARGET_GITHUB_REPO = "org/ufo";
+    const res = await runMutantShift({
+      mode: "live",
+      targetRepoDir: repo,
+      runsDir: runs,
+      maxFiles: 1,
+      shiftHours: 1,
+      clusterDelayMs: 0,
+      roundCooldownMs: 1000,
+      openPr: false,
+      repeat: false,
+      maxCostUsd: 0.01,
+      deps: {
+        runner,
+        git,
+        backend: {
+          name: "openai-compat",
+          async run() {
+            backendCalls += 1;
+            return {
+              exitCode: 0,
+              stdout: "",
+              stderr: "",
+              verdict: { status: "suspected_bug", summary: "bug" },
+              usage: {
+                inputTokens: 100,
+                outputTokens: 50,
+                estimatedCostUsd: 0.02,
+                backend: "openai-compat",
+              },
+            };
+          },
+        },
+        clock: { now: () => new Date(0), async sleep() {} },
+      },
+    });
+    delete process.env.TARGET_GITHUB_REPO;
+
+    expect(res.status).toBe("succeeded");
+    expect(checkoutCalls).toBe(0);
+    expect(ghCalls).toBe(0);
+    expect(backendCalls).toBe(1);
+    const roundEvents = readLedgerEvents(runs).filter(
+      (e) => e.type === "heartbeat" && e.data.stage === "round_complete",
+    );
+    // Round 1 resolved cluster and stopped early without looping for 1h.
+    expect(roundEvents).toHaveLength(1);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

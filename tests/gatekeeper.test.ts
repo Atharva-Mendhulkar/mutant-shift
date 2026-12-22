@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { publishFilePr } from "../src/gatekeeper.js";
+import { detectDefaultBranch, publishFilePr } from "../src/gatekeeper.js";
 import type { Clock, GitClient, ProcessRunner, SonarClient } from "../src/types.js";
 
 function makeGit(sha = "head-sha-1"): GitClient & { pushed: string[] } {
@@ -150,5 +150,100 @@ describe("gatekeeper", () => {
     expect(ghCalls.some((c) => c[1] === "create")).toBe(false);
     expect(ghCalls.some((c) => c[1] === "ready")).toBe(false);
     rmSync(runs, { recursive: true, force: true });
+  });
+
+  test("supports gate='none' (draft only) and gate='ci' (polls gh pr checks and promotes) + baseBranch", async () => {
+    const runs = mkdtempSync(join(tmpdir(), "ms-gate-modes-"));
+    const git = makeGit("sha-ci");
+    const ghCalls: string[][] = [];
+
+    let checksPoll = 0;
+    const runner: ProcessRunner = {
+      async run(_cmd, args) {
+        ghCalls.push([...args]);
+        if (args[1] === "list") return { exitCode: 0, stdout: "[]", stderr: "" };
+        if (args[1] === "create") {
+          return { exitCode: 0, stdout: "https://github.com/org/ufo/pull/15\n", stderr: "" };
+        }
+        if (args[1] === "checks") {
+          checksPoll += 1;
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify([
+              { name: "test", state: checksPoll === 1 ? "PENDING" : "SUCCESS", bucket: checksPoll === 1 ? "pending" : "pass" },
+            ]),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    let nowMs = 0;
+    const clock: Clock = {
+      now: () => new Date(nowMs),
+      async sleep(ms) {
+        nowMs += ms;
+      },
+    };
+
+    const draftRes = await publishFilePr({
+      targetRepoDir: runs,
+      runsDir: runs,
+      file: "src/url.ts",
+      branch: "mutant-shift/url",
+      githubRepo: "org/ufo",
+      sonarProjectKey: "",
+      baselineScore: 70,
+      afterScore: 80,
+      killedCount: 2,
+      git,
+      runner,
+      clock,
+      gate: "none",
+      baseBranch: "develop",
+    });
+    expect(draftRes.gateStatus).toBe("DRAFT_ONLY");
+    expect(draftRes.promoted).toBe(false);
+    const createCall = ghCalls.find((c) => c[1] === "create")!;
+    expect(createCall[createCall.indexOf("--base") + 1]).toBe("develop");
+
+    const ciRes = await publishFilePr({
+      targetRepoDir: runs,
+      runsDir: runs,
+      file: "src/url.ts",
+      branch: "mutant-shift/url",
+      githubRepo: "org/ufo",
+      sonarProjectKey: "",
+      baselineScore: 70,
+      afterScore: 80,
+      killedCount: 2,
+      git,
+      runner,
+      clock,
+      gate: "ci",
+    });
+    expect(checksPoll).toBe(2);
+    expect(ciRes.gateStatus).toBe("OK");
+    expect(ciRes.promoted).toBe(true);
+    expect(ghCalls.some((c) => c[1] === "ready")).toBe(true);
+
+    rmSync(runs, { recursive: true, force: true });
+  });
+
+  test("detectDefaultBranch parses origin/HEAD and falls back to main", async () => {
+    const masterRunner: ProcessRunner = {
+      async run() {
+        return { exitCode: 0, stdout: "refs/remotes/origin/master\n", stderr: "" };
+      },
+    };
+    expect(await detectDefaultBranch(masterRunner, ".")).toBe("master");
+
+    const failRunner: ProcessRunner = {
+      async run() {
+        return { exitCode: 1, stdout: "", stderr: "no origin/HEAD" };
+      },
+    };
+    expect(await detectDefaultBranch(failRunner, ".")).toBe("main");
   });
 });

@@ -38,7 +38,15 @@ describe("report", () => {
     });
     appendLedgerEvent(runs, {
       type: "spend",
-      data: { usd: 0.125, provider: "anthropic" },
+      data: {
+        usd: 0.125,
+        provider: "openai-compat",
+        backend: "openai-compat",
+        model: "gpt-4o-mini",
+        inputTokens: 1200,
+        outputTokens: 300,
+        estimatedCostUsd: 0.125,
+      },
     });
     appendLedgerEvent(runs, {
       type: "pr_promoted",
@@ -55,6 +63,8 @@ describe("report", () => {
     expect(md).toContain("Guard Rejections:** 1");
     expect(md).toContain("Suspected Production Bugs (Human Review):** 1");
     expect(md).toContain("Total API Spend:** $0.1250");
+    expect(md).toContain("## Token & Cost Breakdown");
+    expect(md).toContain("| openai-compat | gpt-4o-mini | 1200 | 300 | $0.1250 |");
     expect(md).toContain("PR #5");
 
     expect(html).not.toContain("<script>alert(1)</script>");

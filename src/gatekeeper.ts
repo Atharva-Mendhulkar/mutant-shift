@@ -8,6 +8,17 @@ export interface PrResult {
   readonly promoted: boolean;
 }
 
+export async function detectDefaultBranch(runner: ProcessRunner, cwd: string): Promise<string> {
+  const res = await runner.run("git", ["symbolic-ref", "refs/remotes/origin/HEAD"], { cwd });
+  if (res.exitCode !== 0) return "main";
+  const trimmed = res.stdout.trim();
+  const prefix = "refs/remotes/origin/";
+  if (trimmed.startsWith(prefix) && trimmed.length > prefix.length) {
+    return trimmed.slice(prefix.length);
+  }
+  return "main";
+}
+
 async function findExistingPr(
   runner: ProcessRunner,
   cwd: string,
@@ -46,6 +57,8 @@ export async function publishFilePr(options: {
   readonly sonar?: SonarClient;
   readonly clock: Clock;
   readonly maxPollMs?: number;
+  readonly gate?: "none" | "ci" | "sonar";
+  readonly baseBranch?: string;
 }): Promise<PrResult> {
   const {
     targetRepoDir,
@@ -59,16 +72,19 @@ export async function publishFilePr(options: {
     sonar,
     clock,
   } = options;
+  const gateMode = options.gate ?? "sonar";
+  const baseBranch = options.baseBranch ?? "main";
 
   await git.pushForceWithLease(targetRepoDir, branch);
   const headSha = await git.headSha(targetRepoDir);
 
   let pr = await findExistingPr(runner, targetRepoDir, githubRepo, branch);
+  const gateLabel = gateMode === "none" ? "Draft Only" : gateMode === "ci" ? "CI Checks" : "SonarQube Gate";
   const pendingBody = [
     `## Mutant Shift: \`${file}\``,
     `- **Commit SHA:** \`${headSha}\``,
     `- **Mutation Score:** ${options.baselineScore}% -> ${options.afterScore}% (+${options.killedCount} killed)`,
-    `- **SonarQube Gate:** Pending`,
+    `- **${gateLabel}:** ${gateMode === "none" ? "DRAFT_ONLY" : "Pending"}`,
   ].join("\n");
 
   if (!pr) {
@@ -82,7 +98,7 @@ export async function publishFilePr(options: {
         "--head",
         branch,
         "--base",
-        "main",
+        baseBranch,
         "--draft",
         "--title",
         `test(mutant-shift): strengthen tests for ${file}`,
@@ -104,8 +120,41 @@ export async function publishFilePr(options: {
     data: { file, branch, prNumber: pr.number, url: pr.url, headSha },
   });
 
+  if (gateMode === "none") {
+    return { prNumber: pr.number, url: pr.url, gateStatus: "DRAFT_ONLY", promoted: false };
+  }
+
   let gateStatus = "PENDING";
-  if (sonar && sonarProjectKey && pr.number > 0) {
+  if (gateMode === "ci" && pr.number > 0) {
+    const deadline = clock.now().getTime() + (options.maxPollMs ?? 480_000);
+    while (clock.now().getTime() < deadline) {
+      const checksRes = await runner.run(
+        "gh",
+        ["pr", "checks", String(pr.number), "--repo", githubRepo, "--json", "name,state,bucket"],
+        { cwd: targetRepoDir },
+      );
+      if (checksRes.exitCode === 0) {
+        try {
+          const checks = JSON.parse(checksRes.stdout) as Array<{ bucket?: string; state?: string }>;
+          if (checks.length > 0) {
+            const hasFail = checks.some((c) => c.bucket === "fail" || c.bucket === "cancel");
+            const hasPending = checks.some((c) => c.bucket === "pending");
+            if (hasFail) {
+              gateStatus = "ERROR";
+              break;
+            }
+            if (!hasPending) {
+              gateStatus = "OK";
+              break;
+            }
+          }
+        } catch {
+          // Ignore malformed output and keep polling
+        }
+      }
+      await clock.sleep(15_000);
+    }
+  } else if (gateMode === "sonar" && sonar && sonarProjectKey && pr.number > 0) {
     const deadline = clock.now().getTime() + (options.maxPollMs ?? 480_000);
     while (clock.now().getTime() < deadline) {
       const gate = await sonar.getPrQualityGate(sonarProjectKey, pr.number);
@@ -121,7 +170,7 @@ export async function publishFilePr(options: {
     `## Mutant Shift: \`${file}\``,
     `- **Commit SHA:** \`${headSha}\``,
     `- **Mutation Score:** ${options.baselineScore}% -> ${options.afterScore}% (+${options.killedCount} killed)`,
-    `- **SonarQube Gate:** ${gateStatus}`,
+    `- **${gateLabel}:** ${gateStatus}`,
     `- **Policy:** 1-strike per cluster (unverified/equivalent clusters skipped)`,
   ].join("\n");
 

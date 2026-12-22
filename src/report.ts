@@ -11,6 +11,14 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
+interface SpendBreakdownEntry {
+  readonly backend: string;
+  readonly model: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}
+
 interface ReportSummary {
   readonly baselines: readonly LedgerEvent[];
   readonly outcomes: readonly LedgerEvent[];
@@ -18,6 +26,7 @@ interface ReportSummary {
   readonly crashes: readonly LedgerEvent[];
   readonly prs: readonly LedgerEvent[];
   readonly spendUsd: number;
+  readonly spendBreakdown: readonly SpendBreakdownEntry[];
   readonly totalNoCoverage: number;
   readonly totalKilled: number;
 }
@@ -30,10 +39,30 @@ function summarizeEvents(events: readonly LedgerEvent[]): ReportSummary {
   const prs = events.filter((e) => e.type === "pr_promoted" || e.type === "pr_gate_failed");
 
   let spendUsd = 0;
+  const breakdownMap = new Map<string, SpendBreakdownEntry>();
   for (const ev of events) {
-    if (ev.type === "spend" && typeof ev.data.usd === "number") {
-      spendUsd += ev.data.usd;
-    }
+    if (ev.type !== "spend") continue;
+    const cost =
+      typeof ev.data.estimatedCostUsd === "number"
+        ? ev.data.estimatedCostUsd
+        : typeof ev.data.usd === "number"
+          ? ev.data.usd
+          : 0;
+    spendUsd += cost;
+    const backend = String(ev.data.backend ?? ev.data.provider ?? "unknown");
+    const model = String(ev.data.model ?? "unknown");
+    const key = `${backend}::${model}`;
+    const existing = breakdownMap.get(key) ?? {
+      backend,
+      model,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+    };
+    existing.inputTokens += typeof ev.data.inputTokens === "number" ? ev.data.inputTokens : 0;
+    existing.outputTokens += typeof ev.data.outputTokens === "number" ? ev.data.outputTokens : 0;
+    existing.estimatedCostUsd += cost;
+    breakdownMap.set(key, existing);
   }
 
   let totalNoCoverage = 0;
@@ -57,6 +86,7 @@ function summarizeEvents(events: readonly LedgerEvent[]): ReportSummary {
     crashes,
     prs,
     spendUsd,
+    spendBreakdown: [...breakdownMap.values()],
     totalNoCoverage,
     totalKilled,
   };
@@ -87,6 +117,18 @@ export function generateMorningReport(runsDir: string): {
       (b) =>
         `| ${String(b.data.file)} | ${String(b.data.totalMutants)} | ${String(b.data.killed)} | ${String(b.data.survivedCount)} | ${String(b.data.noCoverage)} | ${String(b.data.mutationScore)}% |`,
     ),
+    ``,
+    `## Token & Cost Breakdown`,
+    ...(s.spendBreakdown.length === 0
+      ? [`_No spend recorded._`]
+      : [
+          `| Backend | Model | Input Tokens | Output Tokens | Estimated Cost |`,
+          `|---|---|---:|---:|---:|`,
+          ...s.spendBreakdown.map(
+            (row) =>
+              `| ${row.backend} | ${row.model} | ${row.inputTokens} | ${row.outputTokens} | $${row.estimatedCostUsd.toFixed(4)} |`,
+          ),
+        ]),
     ``,
     `## Pull Requests`,
     ...(s.prs.length === 0

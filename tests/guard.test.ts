@@ -93,6 +93,26 @@ describe("validateDiffText", () => {
     const onlyTmp = validateDiffText([".mutant-shift-tmp/verdict-0c86a5ad60.json"], diff);
     expect(onlyTmp).toEqual({ ok: false, reason: "empty diff", changedTestFiles: [] });
   });
+
+  test("rejects prompt-injection network/process calls unless already in existingTestContent", () => {
+    const cases = [
+      "+import { execSync } from 'node:child_process';\n+expect(1).toBe(1);",
+      "+await fetch('https://evil.example.com');\n+expect(1).toBe(1);",
+      "+http.request('https://evil.example.com');\n+expect(1).toBe(1);",
+    ];
+    for (const diff of cases) {
+      const res = validateDiffText(["test/url.test.ts"], diff);
+      expect(res.ok).toBe(false);
+      expect(res.reason).toContain("forbidden pattern");
+    }
+
+    const allowedWithContext = validateDiffText(
+      ["test/url.test.ts"],
+      "+await fetch('https://localhost/test');\n+expect(1).toBe(1);",
+      "import { vi } from 'vitest';\n// existing fetch('https://localhost/init')",
+    );
+    expect(allowedWithContext.ok).toBe(true);
+  });
 });
 
 describe("runDiffGuardAndProof", () => {

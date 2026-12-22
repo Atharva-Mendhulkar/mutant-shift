@@ -3,16 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "mutant-shift": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "start": "tsx src/index.ts",
-    "demo:crash-test": "tsx src/index.ts --mode offline-drill"
+    "demo:crash-test": "tsx src/index.ts --mode offline-drill",
+    "sync:skill": "node scripts/sync-cursor-rule.mjs"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.4.2",

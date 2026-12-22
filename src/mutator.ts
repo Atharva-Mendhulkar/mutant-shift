@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { detectTargetRunner } from "./adapters.js";
+import { buildSanitizedChildEnv, detectTargetRunner } from "./adapters.js";
 import { appendLedgerEvent } from "./ledger.js";
 import { registerActivePid, unregisterActivePid } from "./reconciler.js";
 import {
@@ -141,49 +141,109 @@ export function parseMutationReport(reportJson: unknown, targetFile: string): Mu
   };
 }
 
+const STRYKER_CONFIG_FILES = [
+  "stryker.config.json",
+  "stryker.config.js",
+  "stryker.config.mjs",
+  "stryker.config.cjs",
+] as const;
+
+export function findStrykerConfig(targetRepoDir: string): string | undefined {
+  for (const filename of STRYKER_CONFIG_FILES) {
+    if (existsSync(join(targetRepoDir, filename))) {
+      return filename;
+    }
+  }
+  return undefined;
+}
+
+export interface RunStrykerOptions {
+  readonly incremental?: boolean;
+}
+
 export async function runStrykerForFile(
   targetRepoDir: string,
   runsDir: string,
   targetFile: string,
   runner: ProcessRunner,
   timeoutMs = 300_000,
+  options?: RunStrykerOptions,
 ): Promise<MutationParseResult> {
   const reportPath = join(targetRepoDir, "reports", "mutation", "mutation.json");
   if (existsSync(reportPath)) {
     rmSync(reportPath, { force: true });
   }
 
-  const incrementalDir = join(targetRepoDir, "reports", "incremental");
-  mkdirSync(incrementalDir, { recursive: true });
-  const incrementalRel = `reports/incremental/${fileSlug(targetFile)}.json`;
+  const incrementalArgs: string[] = [];
+  if (options?.incremental === true) {
+    const cacheDir = join(targetRepoDir, ".mutant-shift", "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    incrementalArgs.push("--incremental", "--incrementalFile", `.mutant-shift/cache/${fileSlug(targetFile)}.json`);
+  } else if (options?.incremental === undefined) {
+    const incrementalDir = join(targetRepoDir, "reports", "incremental");
+    mkdirSync(incrementalDir, { recursive: true });
+    incrementalArgs.push("--incremental", "--incrementalFile", `reports/incremental/${fileSlug(targetFile)}.json`);
+  }
+
+  const existingConfig = findStrykerConfig(targetRepoDir);
+  let ephemeralConfigPath: string | undefined;
+  const configArgs: string[] = [];
+  if (!existingConfig) {
+    const tmpDir = join(targetRepoDir, ".mutant-shift", "tmp");
+    mkdirSync(tmpDir, { recursive: true });
+    ephemeralConfigPath = join(tmpDir, "stryker.config.json");
+    writeFileSync(
+      ephemeralConfigPath,
+      `${JSON.stringify(
+        {
+          testRunner: "vitest",
+          coverageAnalysis: "perTest",
+          reporters: ["json"],
+          jsonReporter: { fileName: "reports/mutation/mutation.json" },
+          tempDirName: ".stryker-tmp",
+          cleanTempDir: "always",
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    configArgs.push(".mutant-shift/tmp/stryker.config.json");
+  }
 
   const pkgRunner = detectTargetRunner(targetRepoDir);
   const args = [
     ...pkgRunner.prefixArgs,
     "stryker",
     "run",
+    ...configArgs,
     "--mutate",
     targetFile,
-    "--incremental",
-    "--incrementalFile",
-    incrementalRel,
     "--reporters",
     "json",
+    ...incrementalArgs,
   ];
 
   let spawnedPid: number | undefined;
-  const result = await runner.run(pkgRunner.command, args, {
-    cwd: targetRepoDir,
-    timeoutMs,
-    detached: true,
-    onSpawn(pid) {
-      spawnedPid = pid;
-      registerActivePid(runsDir, pid, `stryker:${targetFile}`);
-    },
-  });
-
-  if (spawnedPid !== undefined) {
-    unregisterActivePid(runsDir, spawnedPid);
+  let result;
+  try {
+    result = await runner.run(pkgRunner.command, args, {
+      cwd: targetRepoDir,
+      env: buildSanitizedChildEnv(),
+      timeoutMs,
+      detached: true,
+      onSpawn(pid) {
+        spawnedPid = pid;
+        registerActivePid(runsDir, pid, `stryker:${targetFile}`);
+      },
+    });
+  } finally {
+    if (spawnedPid !== undefined) {
+      unregisterActivePid(runsDir, spawnedPid);
+    }
+    if (ephemeralConfigPath) {
+      rmSync(ephemeralConfigPath, { force: true });
+    }
   }
 
   if (result.timedOut) {

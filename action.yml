@@ -1,0 +1,167 @@
+name: "Mutant Shift"
+description: "Autonomous mutation-testing shift: kills surviving StrykerJS mutants with verified test PRs."
+inputs:
+  files:
+    description: "Comma-separated or space-separated target source files"
+    required: false
+    default: ""
+  hours:
+    description: "Shift duration in hours"
+    required: false
+    default: "1"
+  max-files:
+    description: "Maximum files to process per shift"
+    required: false
+    default: "5"
+  max-cost-usd:
+    description: "Maximum LLM spend ceiling in USD"
+    required: false
+    default: "1.00"
+  max-tokens:
+    description: "Maximum total LLM tokens"
+    required: false
+    default: "200000"
+  backend:
+    description: "Fixer backend: auto | tirion | openai-compat"
+    required: false
+    default: "openai-compat"
+  model:
+    description: "Primary model ID"
+    required: false
+    default: ""
+  fallback-model:
+    description: "Fallback model ID on rate limits"
+    required: false
+    default: ""
+  llm-api-key:
+    description: "API key for openai-compat backend"
+    required: false
+    default: ""
+  llm-base-url:
+    description: "Base URL for openai-compat backend"
+    required: false
+    default: ""
+  open-pr:
+    description: "Open GitHub PRs for killed files (true | false)"
+    required: false
+    default: "false"
+  gate:
+    description: "PR promotion gate: none | ci | sonar"
+    required: false
+    default: "ci"
+  github-token:
+    description: "GitHub token (use PAT/App token if gate != none)"
+    required: false
+    default: ""
+  sonar-token:
+    description: "SonarQube/SonarCloud token (when gate == sonar)"
+    required: false
+    default: ""
+  sonar-project-key:
+    description: "SonarQube/SonarCloud project key"
+    required: false
+    default: ""
+  install-command:
+    description: "Override dependency install command"
+    required: false
+    default: ""
+  node-version:
+    description: "Node.js version to install"
+    required: false
+    default: "22"
+
+outputs:
+  mutants-killed:
+    description: "Total mutants killed across the shift"
+    value: ${{ steps.shift.outputs.mutants-killed }}
+  prs-opened:
+    description: "Number of PRs opened"
+    value: ${{ steps.shift.outputs.prs-opened }}
+  prs-promoted:
+    description: "Number of PRs promoted to ready"
+    value: ${{ steps.shift.outputs.prs-promoted }}
+  estimated-cost-usd:
+    description: "Estimated LLM spend in USD"
+    value: ${{ steps.shift.outputs.estimated-cost-usd }}
+  report-path:
+    description: "Path to generated morning-report.md"
+    value: ${{ steps.shift.outputs.report-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Pre-flight token check
+      shell: bash
+      run: |
+        if [ "${{ inputs.gate }}" != "none" ] && [ "${{ inputs.github-token }}" = "${{ github.token }}" ]; then
+          echo "::error::github-token equals github.token, which cannot trigger downstream CI workflows when gate != none. Pass a PAT/App token or set gate: none."
+          exit 2
+        fi
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install dependencies and verify baseline tests
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.install-command }}" ]; then
+          ${{ inputs.install-command }}
+        elif [ -f pnpm-lock.yaml ]; then
+          corepack enable
+          pnpm install --frozen-lockfile
+        elif [ -f yarn.lock ]; then
+          corepack enable
+          yarn install --frozen-lockfile
+        elif [ -f package-lock.json ]; then
+          npm ci
+        else
+          npm install
+        fi
+        npx vitest run
+
+    - name: Run Mutant Shift
+      id: shift
+      shell: bash
+      env:
+        LLM_API_KEY: ${{ inputs.llm-api-key }}
+        LLM_BASE_URL: ${{ inputs.llm-base-url }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SONAR_TOKEN: ${{ inputs.sonar-token }}
+      run: |
+        ARGS=(shift --hours "${{ inputs.hours }}" --max-files "${{ inputs.max-files }}" --max-cost-usd "${{ inputs.max-cost-usd }}" --max-tokens "${{ inputs.max-tokens }}" --backend "${{ inputs.backend }}" --gate "${{ inputs.gate }}" --json)
+        if [ -n "${{ inputs.files }}" ]; then
+          ARGS+=(--files "${{ inputs.files }}")
+        fi
+        if [ -n "${{ inputs.model }}" ]; then
+          ARGS+=(--model "${{ inputs.model }}")
+        fi
+        if [ -n "${{ inputs.fallback-model }}" ]; then
+          ARGS+=(--fallback-model "${{ inputs.fallback-model }}")
+        fi
+        if [ "${{ inputs.open-pr }}" = "true" ]; then
+          ARGS+=(--open-pr)
+        fi
+        if [ -n "${{ inputs.sonar-project-key }}" ]; then
+          ARGS+=(--sonar-project-key "${{ inputs.sonar-project-key }}")
+        fi
+        npx --yes mutant-shift@latest "${ARGS[@]}" > .mutant-shift-result.json
+        node -e '
+          const fs = require("fs");
+          const data = JSON.parse(fs.readFileSync(".mutant-shift-result.json", "utf8"));
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `mutants-killed=${data.mutantsKilled ?? 0}\n`);
+          fs.appendFileSync(out, `prs-opened=${data.prsOpened ?? 0}\n`);
+          fs.appendFileSync(out, `prs-promoted=${data.prsPromoted ?? 0}\n`);
+          fs.appendFileSync(out, `estimated-cost-usd=${data.estimatedCostUsd ?? 0}\n`);
+          fs.appendFileSync(out, `report-path=${data.reportPath ?? ".mutant-shift/runs/morning-report.md"}\n`);
+        '
+
+    - name: Upload shift artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: mutant-shift-runs
+        path: .mutant-shift/runs/
+        if-no-files-found: ignore

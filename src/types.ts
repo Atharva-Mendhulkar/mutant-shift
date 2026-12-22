@@ -84,6 +84,43 @@ export interface SpendEntry {
   readonly model: string;
   readonly usd: number;
   readonly stage: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly estimatedCostUsd?: number;
+  readonly backend?: string;
+}
+
+export interface FixerUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly model?: string;
+  readonly backend: "tirion" | "openai-compat";
+}
+
+export interface FixerRunRequest {
+  readonly cwd: string;
+  readonly targetFile: string;
+  readonly targetTestFile: string;
+  readonly prompt: string;
+  readonly promptFileRelative?: string;
+  readonly verdictFileRelative?: string;
+  readonly timeoutMs: number;
+  readonly model?: string;
+}
+
+export interface FixerRunResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut?: boolean;
+  readonly verdict?: TirionVerdict;
+  readonly usage?: FixerUsage;
+}
+
+export interface FixerBackend {
+  readonly name: "tirion" | "openai-compat";
+  run(request: FixerRunRequest): Promise<FixerRunResult>;
 }
 
 export interface LedgerEvent {
