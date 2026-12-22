@@ -12,6 +12,11 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly lab
 const WEAK_ONLY_MATCHER_RE = /\.(toBeDefined|toBeTruthy|not\.toBeNull)\s*\(/;
 const STRONG_EXPECT_RE = /\bexpect\s*\(/;
 
+export function isTempArtifactPath(filePath: string): boolean {
+  const norm = filePath.replaceAll("\\", "/");
+  return norm === ".mutant-shift-tmp" || norm.startsWith(".mutant-shift-tmp/");
+}
+
 export function isTestFilePath(filePath: string): boolean {
   const norm = filePath.replaceAll("\\", "/");
   const inTestDir = norm.startsWith("test/") || norm.startsWith("tests/");
@@ -23,11 +28,12 @@ export function validateDiffText(
   changedFiles: readonly string[],
   unifiedZeroDiff: string,
 ): GuardCheckResult {
-  if (changedFiles.length === 0) {
+  const relevantFiles = changedFiles.filter((file) => !isTempArtifactPath(file));
+  if (relevantFiles.length === 0) {
     return { ok: false, reason: "empty diff", changedTestFiles: [] };
   }
 
-  for (const file of changedFiles) {
+  for (const file of relevantFiles) {
     if (!isTestFilePath(file)) {
       return { ok: false, reason: `non-test file modified: ${file}`, changedTestFiles: [] };
     }
@@ -63,7 +69,7 @@ export function validateDiffText(
     };
   }
 
-  return { ok: true, changedTestFiles: changedFiles };
+  return { ok: true, changedTestFiles: relevantFiles };
 }
 
 export async function runDiffGuardAndProof(options: {

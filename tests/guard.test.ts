@@ -73,6 +73,26 @@ describe("validateDiffText", () => {
       changedTestFiles: ["test/url.test.ts"],
     });
   });
+
+  test("ignores .mutant-shift-tmp/ artifacts while still rejecting production edits", () => {
+    const diff = "+expect(1).toBe(1);";
+    expect(
+      validateDiffText(["test/url.test.ts", ".mutant-shift-tmp/verdict-0c86a5ad60.json"], diff),
+    ).toEqual({
+      ok: true,
+      changedTestFiles: ["test/url.test.ts"],
+    });
+
+    const prod = validateDiffText(
+      ["src/utils.ts", ".mutant-shift-tmp/verdict-0c86a5ad60.json"],
+      diff,
+    );
+    expect(prod.ok).toBe(false);
+    expect(prod.reason).toBe("non-test file modified: src/utils.ts");
+
+    const onlyTmp = validateDiffText([".mutant-shift-tmp/verdict-0c86a5ad60.json"], diff);
+    expect(onlyTmp).toEqual({ ok: false, reason: "empty diff", changedTestFiles: [] });
+  });
 });
 
 describe("runDiffGuardAndProof", () => {
