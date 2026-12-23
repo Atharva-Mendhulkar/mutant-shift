@@ -4,6 +4,7 @@ import skillMd from "../data/SKILL.md?raw";
 type TabId = "cli" | "action" | "skill";
 
 const REPO_URL = "https://github.com/Atharva-Mendhulkar/mutant-shift";
+const MARKETPLACE_URL = "https://github.com/marketplace/actions/mutant-shift";
 
 export default function InstallHub() {
   const [tab, setTab] = useState<TabId>("cli");
@@ -154,6 +155,20 @@ jobs:
 
         {tab === "action" && (
           <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[#A1A1A6]">
+              <span>
+                Available on GitHub Marketplace as{" "}
+                <code className="font-mono text-[#F5F5F7]">Atharva-Mendhulkar/mutant-shift@v1</code>.
+              </span>
+              <a
+                href={MARKETPLACE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="focus-ring underline decoration-white/30 underline-offset-4 hover:text-white"
+              >
+                GitHub Marketplace ↗
+              </a>
+            </div>
             <div className="grid gap-4 sm:grid-cols-3">
               <label className="block text-xs text-[#A1A1A6]">
                 Promotion Gate
@@ -214,6 +229,14 @@ jobs:
               >
                 Download mutant-shift.yml
               </button>
+              <a
+                href={MARKETPLACE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="focus-ring rounded-full border border-white/20 px-5 py-2 text-xs font-medium text-[#F5F5F7] hover:bg-white/10"
+              >
+                View on Marketplace ↗
+              </a>
             </div>
           </div>
         )}

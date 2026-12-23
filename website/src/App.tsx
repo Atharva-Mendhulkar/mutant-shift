@@ -9,6 +9,7 @@ import InstallHub from "./components/InstallHub.tsx";
 import ShiftTimeline from "./components/ShiftTimeline.tsx";
 
 const REPO_URL = "https://github.com/Atharva-Mendhulkar/mutant-shift";
+const MARKETPLACE_URL = "https://github.com/marketplace/actions/mutant-shift";
 const GITHUB_PROFILE = "https://github.com/Atharva-Mendhulkar";
 const X_PROFILE = "https://x.com/atharvarta";
 
@@ -249,6 +250,7 @@ export default function App() {
               title: "Project",
               links: [
                 { label: "GitHub Repo", href: REPO_URL },
+                { label: "GitHub Marketplace", href: MARKETPLACE_URL },
                 { label: "SECURITY.md", href: `${REPO_URL}/blob/main/SECURITY.md` },
                 {
                   label: "SonarQube Cloud",
