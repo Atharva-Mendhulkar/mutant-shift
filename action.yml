@@ -146,7 +146,9 @@ runs:
         if [ -n "${{ inputs.sonar-project-key }}" ]; then
           ARGS+=(--sonar-project-key "${{ inputs.sonar-project-key }}")
         fi
-        npx --yes mutant-shift@latest "${ARGS[@]}" > .mutant-shift-result.json
+        npm --prefix "${{ github.action_path }}" ci --silent
+        npm --prefix "${{ github.action_path }}" run build --silent
+        node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}" > .mutant-shift-result.json
         node -e '
           const fs = require("fs");
           const data = JSON.parse(fs.readFileSync(".mutant-shift-result.json", "utf8"));
