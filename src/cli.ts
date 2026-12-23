@@ -345,11 +345,21 @@ export function parseCliArgs(argv: readonly string[], baseCwd = process.cwd()): 
   };
 }
 
+const CLI_BANNER = [
+  "███    ███ ██    ██ ████████  █████  ███    ██ ████████   ▀▄ ▄▀   ███████ ██   ██ ██ ███████ ████████",
+  "████  ████ ██    ██    ██    ██   ██ ████   ██    ██       ▀█▀    ██      ██   ██ ██ ██         ██   ",
+  "██ ████ ██ ██    ██    ██    ███████ ██ ██  ██    ██      ▄▀·▀▄   ███████ ███████ ██ █████      ██   ",
+  "██  ██  ██ ██    ██    ██    ██   ██ ██  ██ ██    ██       ▄█▄         ██ ██   ██ ██ ██         ██   ",
+  "██      ██  ██████     ██    ██   ██ ██   ████    ██      ▄▀ ▀▄   ███████ ██   ██ ██ ██         ██   ",
+].join("\n");
+
 function formatHelp(): string {
   return [
+    CLI_BANNER,
+    "",
     "mutant-shift — Overnight mutation testing & test generation CLI",
     "",
-    "Usage: mutant-shift <command> [options]",
+    "Usage: mutant-shift <command> [options]   (or mutant <command> [options])",
     "",
     "Commands:",
     "  doctor    Verify environment, Vitest config, and baseline test suite",

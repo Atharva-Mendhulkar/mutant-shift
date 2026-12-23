@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "bin": {
-    "mutant-shift": "./dist/cli.js"
+    "mutant-shift": "./dist/cli.js",
+    "mutant": "./dist/cli.js"
   },
   "files": [
     "dist",
