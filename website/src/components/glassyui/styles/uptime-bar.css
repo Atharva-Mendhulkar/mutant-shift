@@ -1,0 +1,183 @@
+@layer components {
+  /* Days of availability as bars. The bars hold no glass, so they may grow
+     and dim; the tooltip is the one float and moves by transform only. */
+  .lg-uptime-bar {
+    --lg-uptime-bar-ok: #33d69f;
+    --lg-uptime-bar-warn: #ffbd38;
+    --lg-uptime-bar-down: #ff5c7a;
+    --lg-uptime-bar-none: var(--lg-track);
+
+    position: relative;
+    border-radius: 0.25rem;
+    color: var(--lg-foreground);
+    touch-action: pan-y;
+    cursor: crosshair;
+    container-type: inline-size;
+  }
+
+  [data-lg-theme='light'] .lg-uptime-bar {
+    --lg-uptime-bar-ok: #14a874;
+    --lg-uptime-bar-warn: #e8960c;
+    --lg-uptime-bar-down: #e8345a;
+  }
+
+  .lg-uptime-bar:focus {
+    outline: none;
+  }
+
+  .lg-uptime-bar:focus-visible {
+    outline: 2px solid var(--lg-focus-ring);
+    outline-offset: 4px;
+  }
+
+  .lg-uptime-bar-days {
+    display: flex;
+    gap: 2px;
+    height: var(--lg-uptime-bar-height, 1.875rem);
+    padding-block: 2px;
+    box-sizing: border-box;
+  }
+
+  @container (max-width: 40rem) {
+    .lg-uptime-bar-days {
+      gap: 1px;
+    }
+  }
+
+  .lg-uptime-bar-day {
+    flex: 1 1 0;
+    min-width: 0;
+    border-radius: 1.5px;
+    background: var(--lg-uptime-bar-ok);
+    transform-origin: 50% 100%;
+    transition:
+      background-color 500ms var(--lg-ease-out),
+      opacity 200ms var(--lg-ease-out);
+    /* Bars grow from their baseline on arrival, a few milliseconds apart. */
+    animation: lg-uptime-bar-grow 480ms var(--lg-ease-out) both;
+    animation-delay: calc(var(--lg-uptime-bar-index, 0) * 6ms);
+  }
+
+  .lg-uptime-bar-day[data-level='warn'] {
+    background: var(--lg-uptime-bar-warn);
+  }
+
+  .lg-uptime-bar-day[data-level='down'] {
+    background: var(--lg-uptime-bar-down);
+  }
+
+  .lg-uptime-bar-day[data-level='none'] {
+    background: var(--lg-uptime-bar-none);
+  }
+
+  @keyframes lg-uptime-bar-grow {
+    from {
+      scale: 1 0;
+    }
+  }
+
+  .lg-uptime-bar[data-scrubbing] .lg-uptime-bar-day:not([data-current]) {
+    opacity: 0.42;
+  }
+
+  /* Only a page that will run the observer waits for it; without scripting
+     the bars grow as the page loads. */
+  @media (scripting: enabled) {
+    .lg-uptime-bar:not([data-arrived]) .lg-uptime-bar-day {
+      animation-play-state: paused;
+    }
+  }
+
+  .lg-uptime-bar-tooltip.lg-tooltip-content {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 2;
+    min-width: 10.75rem;
+    padding: 0.625rem 0.75rem;
+    pointer-events: none;
+    cursor: default;
+    translate: var(--lg-uptime-bar-tooltip-x, 0) var(--lg-uptime-bar-tooltip-y, 0);
+    transform-origin: var(--lg-uptime-bar-tooltip-origin, 50% 100%);
+    scale: 0.94;
+    visibility: hidden;
+    transition:
+      scale 120ms var(--lg-ease-in),
+      visibility 0s linear 120ms;
+  }
+
+  .lg-uptime-bar[data-scrubbing] .lg-uptime-bar-tooltip.lg-tooltip-content {
+    scale: 1;
+    visibility: visible;
+    transition:
+      scale 240ms var(--lg-ease-out),
+      visibility 0s;
+  }
+
+  .lg-uptime-bar-tooltip p {
+    margin: 0;
+  }
+
+  .lg-uptime-bar-tooltip-date {
+    font-weight: 600;
+  }
+
+  .lg-uptime-bar-tooltip-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4375rem;
+    margin-top: 0.1875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-uptime-bar-tooltip-note {
+    margin-top: 0.125rem;
+    color: var(--lg-muted-foreground);
+  }
+
+  .lg-uptime-bar-key {
+    flex: none;
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 2px;
+    background: var(--lg-uptime-bar-ok);
+  }
+
+  .lg-uptime-bar-key[data-level='warn'] {
+    background: var(--lg-uptime-bar-warn);
+  }
+
+  .lg-uptime-bar-key[data-level='down'] {
+    background: var(--lg-uptime-bar-down);
+  }
+
+  .lg-uptime-bar-key[data-level='none'] {
+    background: var(--lg-uptime-bar-none);
+  }
+
+  [data-lg-reduce-motion='1'] .lg-uptime-bar-day {
+    animation: none !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lg-uptime-bar-day {
+      animation: none;
+      transition-duration: 0ms;
+    }
+
+    .lg-uptime-bar-tooltip.lg-tooltip-content {
+      transition-duration: 0ms !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .lg-uptime-bar-day,
+    .lg-uptime-bar-key {
+      forced-color-adjust: none;
+    }
+
+    .lg-uptime-bar-day[data-level='none'] {
+      background: GrayText;
+    }
+  }
+}
